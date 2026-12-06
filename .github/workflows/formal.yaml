@@ -1,0 +1,52 @@
+name: formal
+
+# The formal proofs of formal/ (docs/verification.md, section 4) with Yosys + yosys-smtbmc + z3, one job per proof
+# so they run in parallel. DEPTH 2 is a complete proof for these harnesses: the induction step shows the relation is
+# kept by every clock step, and the base case covers the first two steps from reset / from the assumed start.
+# `mutant` runs the proofs against deliberately broken CPUs (a search for a counterexample, depth 12): every one of
+# those must FAIL.
+
+on:
+  push:
+    paths:
+      - "src/cpu.v"
+      - "src/pc_rep.v"
+      - "formal/**"
+      - ".github/workflows/formal.yaml"
+  workflow_dispatch:
+
+jobs:
+  prove:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        proof: [pipeline, iso0, iso1, iso2, iso3]
+    steps:
+      - name: checkout repo
+        uses: actions/checkout@v6
+
+      - name: install yosys and z3
+        run: sudo apt-get update -q && sudo apt-get install -y -q yosys z3
+
+      - name: prove ${{ matrix.proof }}
+        run: |
+          DEPTH=2 formal/run.sh ${{ matrix.proof }} 2>&1 | tr '\r' '\n' | grep -E "==|Status|Assert|failed|passed" | tee proof.log
+          test "$(grep -c 'Status: PASSED' proof.log)" -eq 2      # base case and induction step
+
+  mutants:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: checkout repo
+        uses: actions/checkout@v6
+
+      - name: install yosys and z3
+        run: sudo apt-get update -q && sudo apt-get install -y -q yosys z3
+
+      - name: every broken CPU must fail a proof
+        run: |
+          formal/run.sh mutant 2>&1 | tr '\r' '\n' | grep -E "==|Status|Assert|failed|passed" | tee mutant.log
+          test "$(grep -c '^== ' mutant.log)" -eq 9
+          test "$(grep -c 'Status: FAILED' mutant.log)" -eq 9

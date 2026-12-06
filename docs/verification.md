@@ -73,10 +73,16 @@ WS2812, PS/2 and MIDI programs; the rewritten 1-Wire and JTAG programs were muta
 polarity, bit order, status polarity, counters, wait counts, a scratch-pad access, ...), the register-file I2C target
 15 times and the fast SPI masters 17 times, and every mutant was caught.
 
+The page logic of the CPU was checked the same way, by breaking `src/cpu.v` and running the random differential
+test (`random_run.py --ram`, 8 seeds each): a thread started by `SPAWN` lands in page 0 instead of its spawner's page
+(3 of 8 seeds fail), `RET` forgets the page it pushed (8 of 8 fail), and the forwarding path for a thread owning two
+slots forwards the new `PC` with the old page (3 of 8 fail).
+
 ## 4. Formal proofs (`formal/`, Yosys + z3)
 
-Run with `formal/run.sh`. The harnesses wrap the real `src/cpu.v`; the only change is a set of observation
-ports compiled in under `ifdef FORMAL`, so the chip's RTL is unchanged.
+Run with `formal/run.sh`, and in CI by `.github/workflows/formal.yaml` (one job per proof, and one that runs the
+broken CPUs below, on every push that changes the CPU or the proofs). The harnesses wrap the real `src/cpu.v`; the
+only change is a set of observation ports compiled in under `ifdef FORMAL`, so the chip's RTL is unchanged.
 
 - **Pipeline invariants** (`formal/pipeline.v`), proved inductively for every state reachable from reset, with
   a reset allowed at any moment and for **every legal thread schedule** (the schedule table is an arbitrary
