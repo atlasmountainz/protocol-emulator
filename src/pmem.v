@@ -1,33 +1,42 @@
 /*
- * Writable program memory: 512 words x 16 bits (two pages of 256), loaded over the pins (see project.v).
+ * Program memory: 4096 words x 16 bits (16 pages of 256), one IHP SRAM macro
+ * (RM_IHPSG13_1P_4096x16_c3_bm_bist, a foundry macro of the PDK; files in macro/, simulation model in test/models/).
  *
- * Reads are combinational like the ROM. There is no reset: after power-up the contents are
- * undefined until the host loads them (tools/load_image.py pads page 0 with HALT up to 256 words,
- * so a program that runs off its end stops the CPU exactly as it does in the ROM; page 1 is loaded
- * only when the program uses it, docs/loading.md).
+ * The macro registers its address (and, for a write, the data) on the rising clock edge and gives the word during
+ * the following clock. The CPU's fetch address is a register too (cpu.v: fa, loaded from fa_next), so the SRAM is
+ * given the CPU's next fetch address (raddr_next = fetch_next) and returns the instruction at the CPU's current
+ * fetch address during exactly the clock in which the flip-flop memory of earlier versions returned it: every
+ * instruction keeps its timing. While the loader writes (we), the address is the write address instead; the CPU
+ * is held in reset then. There is no reset of the contents: the host loads them (docs/loading.md).
  */
 
 `default_nettype none
 
 module pmem (
     input  wire        clk,
-    input  wire        we,
-    input  wire [8:0]  waddr,
+    input  wire        we,           // write wdata at waddr at this clock edge (loader)
+    input  wire [11:0] waddr,        // {page, PC}
     input  wire [15:0] wdata,
-    input  wire [8:0]  raddr,
-    input  wire [143:0] raddr_rep,   // 16 copies of raddr, one per bit slice (fan-out)
-    output wire [15:0] rdata
+    input  wire [11:0] raddr_next,   // the fetch address the CPU takes at this clock edge
+    output wire [15:0] rdata         // the word at the CPU's current fetch address
 );
-  // One 512-bit column per instruction bit, each read with its own copy of the address.
-  genvar j;
-  generate
-    for (j = 0; j < 16; j = j + 1) begin : g_col
-      reg [511:0] col;
-      always @(posedge clk) begin
-        if (we) col[waddr] <= wdata[j];
-      end
-      assign rdata[j] = col[raddr_rep[9*j+:9]];
-    end
-  endgenerate
-  wire _unused = &{raddr, 1'b0};
+  RM_IHPSG13_1P_4096x16_c3_bm_bist u_sram (
+      .A_CLK      (clk),
+      .A_MEN      (1'b1),
+      .A_WEN      (we),
+      .A_REN      (~we),
+      .A_ADDR     (we ? waddr : raddr_next),
+      .A_DIN      (wdata),
+      .A_DLY      (1'b1),            // required by the macro's datasheet
+      .A_DOUT     (rdata),
+      .A_BM       (16'hFFFF),
+      .A_BIST_CLK (1'b0),
+      .A_BIST_EN  (1'b0),
+      .A_BIST_MEN (1'b0),
+      .A_BIST_WEN (1'b0),
+      .A_BIST_REN (1'b0),
+      .A_BIST_ADDR(12'd0),
+      .A_BIST_DIN (16'd0),
+      .A_BIST_BM  (16'd0)
+  );
 endmodule

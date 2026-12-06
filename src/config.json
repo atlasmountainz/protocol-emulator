@@ -31,6 +31,39 @@
   "//": "https://tinytapeout.com/faq/#how-can-i-map-an-additional-external-clock-to-one-of-the-gpios",
   "CLOCK_PORT": "clk",
 
+  "//": "The program memory is an IHP SRAM macro (4096 x 16, from the PDK, files vendored in macro/). It is rotated",
+  "//": "(R90) so that its Metal4 power bars run horizontally and every vertical power stripe crosses them, and",
+  "//": "placed at the left edge with its pins (on the right after the rotation) facing the logic.",
+  "MACROS": {
+    "RM_IHPSG13_1P_4096x16_c3_bm_bist": {
+      "instances": {
+        "u_pmem.u_sram": {
+          "location": [20, 140],
+          "orientation": "R90"
+        }
+      },
+      "gds": ["dir::../macro/RM_IHPSG13_1P_4096x16_c3_bm_bist/RM_IHPSG13_1P_4096x16_c3_bm_bist.gds"],
+      "lef": ["dir::../macro/RM_IHPSG13_1P_4096x16_c3_bm_bist/RM_IHPSG13_1P_4096x16_c3_bm_bist.lef"],
+      "lib": {
+        "nom_*": ["dir::../macro/RM_IHPSG13_1P_4096x16_c3_bm_bist/RM_IHPSG13_1P_4096x16_c3_bm_bist_typ_1p20V_25C.lib"],
+        "min_*": ["dir::../macro/RM_IHPSG13_1P_4096x16_c3_bm_bist/RM_IHPSG13_1P_4096x16_c3_bm_bist_fast_1p32V_m55C.lib"],
+        "max_*": ["dir::../macro/RM_IHPSG13_1P_4096x16_c3_bm_bist/RM_IHPSG13_1P_4096x16_c3_bm_bist_slow_1p08V_125C.lib"],
+        "*": ["dir::../macro/RM_IHPSG13_1P_4096x16_c3_bm_bist/RM_IHPSG13_1P_4096x16_c3_bm_bist_typ_1p20V_25C.lib"]
+      },
+      "nl": ["dir::RM_IHPSG13_1P_4096x16_c3_bm_bist.v"],
+      "spice": ["dir::../macro/RM_IHPSG13_1P_4096x16_c3_bm_bist/RM_IHPSG13_1P_4096x16_c3_bm_bist.cdl"]
+    }
+  },
+  "PDN_MACRO_CONNECTIONS": [
+    "u_pmem.u_sram VPWR VGND VDD! VSS!",
+    "u_pmem.u_sram VPWR VGND VDDARRAY! VSS!"
+  ],
+  "PDN_CFG": "dir::pdn_cfg.tcl",
+  "MAGIC_MACRO_STD_CELL_SOURCE": "PDK",
+  "//": "The SRAM's internals are not Magic-DRC or LVS clean as an abstract: it is a foundry macro, black-boxed here.",
+  "ERROR_ON_MAGIC_DRC": false,
+  "MAGIC_EXT_ABSTRACT_CELLS": ["RM_IHPSG13_.*"],
+
   "//": "Configuration docs: https://librelane.readthedocs.io/en/latest/reference/configuration.html",
 
   "//": "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",

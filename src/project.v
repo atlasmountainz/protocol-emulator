@@ -6,7 +6,7 @@
 `default_nettype none
 
 // Programmable protocol emulator: a tiny cycle-exact CPU running firmware from ROM, or from a
-// 512-word program memory (two pages of 256) that the host loads over the pins after fabrication.
+// 4096-word program memory (16 pages of 256, an IHP SRAM macro) that the host loads over the pins after fabrication.
 //   Input pins  0-7  = ui_in[7:0]
 //   Input pins  8-15 = uio_in[7:0]
 //   Output pins 0-7  = uo_out[7:0]          (push-pull)
@@ -15,7 +15,7 @@
 //
 // Loading a program (see docs/loading.md): raise uio[5] (LOAD), then for every byte put it on
 // ui[7:0] and pulse uio[4] (STROBE) high and low, low byte of each 16-bit word first: 512 bytes of
-// page 0, then (optionally) the schedule byte, then (optionally) 512 bytes of page 1. Lower LOAD
+// page 0, then (optionally) the schedule byte, then (optionally) 512 bytes for each of pages 1, 2, ... 15. Lower LOAD
 // when done and the CPU starts at address 0 of the loaded program. While LOAD is high the CPU is
 // held in reset. Without LOAD after reset the CPU runs the built-in ROM firmware.
 module tt_um_atlasmountainz_protocol_emulator (
@@ -41,8 +41,8 @@ module tt_um_atlasmountainz_protocol_emulator (
     end
   end
 
-  wire [8:0]  rom_addr;
-  wire [143:0] rom_addr_rep;
+  wire [11:0] rom_addr;
+  wire [11:0] fetch_next;
   wire [15:0] rom_data;
   wire [15:0] ram_data;
   wire [7:0]  od_pull;
@@ -54,35 +54,44 @@ module tt_um_atlasmountainz_protocol_emulator (
   wire [7:0] ld_byte = sync2[7:0];  // ui[7:0]
 
   reg        strobe_d;
-  reg  [9:0] ld_ptr;                // byte index in the page: bit 0 selects low/high byte; 512 = the
-                                    // schedule byte (page 0) or the end of the load (page 1)
-  reg        ld_pg;                 // page being loaded: 1 after the schedule byte
+  reg  [9:0] ld_ptr;                // byte index in the page: bit 0 selects low/high byte; in page 0,
+                                    // 512 = the schedule byte
+  reg  [3:0] ld_pg;                 // page being loaded: 1 after the schedule byte, then 2, 3, ...
+  reg        ld_done;               // all 16 pages written: further bytes are ignored
   reg  [7:0] ld_lo;
   reg        use_ram;               // set once LOAD has been seen since reset
 
   wire wr_pulse = load_en & strobe & ~strobe_d;   // one pulse per STROBE rising edge
-  wire ram_we   = wr_pulse & ld_ptr[0] & ~ld_ptr[9];
-  wire sched_wr = wr_pulse & ~ld_pg & (ld_ptr == 10'd512);
+  wire ram_we   = wr_pulse & ld_ptr[0] & ~ld_ptr[9] & ~ld_done;
+  wire sched_wr = wr_pulse & (ld_pg == 4'd0) & (ld_ptr == 10'd512);
 
   always @(posedge clk) begin
     if (!rst_n) begin
       strobe_d <= 1'b0;
       ld_ptr   <= 10'd0;
-      ld_pg    <= 1'b0;
+      ld_pg    <= 4'd0;
+      ld_done  <= 1'b0;
       ld_lo    <= 8'd0;
       use_ram  <= 1'b0;
     end else begin
       strobe_d <= strobe;
       if (load_en) use_ram <= 1'b1;
       if (!load_en) begin
-        ld_ptr <= 10'd0;
-        ld_pg  <= 1'b0;
+        ld_ptr  <= 10'd0;
+        ld_pg   <= 4'd0;
+        ld_done <= 1'b0;
       end else if (sched_wr) begin   // the schedule byte: page 1 follows
         ld_ptr <= 10'd0;
-        ld_pg  <= 1'b1;
-      end else if (wr_pulse && !ld_ptr[9]) begin   // bytes after the end of page 1 are ignored
-        ld_ptr <= ld_ptr + 10'd1;
+        ld_pg  <= 4'd1;
+      end else if (wr_pulse && !ld_done) begin
         if (!ld_ptr[0]) ld_lo <= ld_byte;
+        if (ld_pg != 4'd0 && ld_ptr == 10'd511) begin   // the last byte of page 1..15: the next page follows
+          ld_ptr <= 10'd0;
+          if (ld_pg == 4'd15) ld_done <= 1'b1;
+          else                ld_pg   <= ld_pg + 4'd1;
+        end else begin
+          ld_ptr <= ld_ptr + 10'd1;
+        end
       end
     end
   end
@@ -96,7 +105,7 @@ module tt_um_atlasmountainz_protocol_emulator (
   reg  [7:0] sched_q;
   always @(posedge clk) begin
     if (!rst_n && !load_en) sched_q <= SCHED_DEFAULT;
-    else if (wr_pulse && !ld_pg && ld_ptr == 10'd0) sched_q <= SCHED_DEFAULT;
+    else if (wr_pulse && ld_pg == 4'd0 && ld_ptr == 10'd0) sched_q <= SCHED_DEFAULT;
     else if (sched_wr) sched_q <= ld_byte;
   end
   wire sched_ok = (sched_q[1:0] != sched_q[3:2]) && (sched_q[3:2] != sched_q[5:4]) &&
@@ -104,13 +113,12 @@ module tt_um_atlasmountainz_protocol_emulator (
   wire [7:0] sched_eff = sched_ok ? sched_q : SCHED_DEFAULT;
 
   pmem u_pmem (
-      .clk  (clk),
-      .we   (ram_we),
-      .waddr({ld_pg, ld_ptr[8:1]}),
-      .wdata({ld_byte, ld_lo}),
-      .raddr(rom_addr),
-      .raddr_rep(rom_addr_rep),
-      .rdata(ram_data)
+      .clk       (clk),
+      .we        (ram_we),
+      .waddr     ({ld_pg, ld_ptr[8:1]}),
+      .wdata     ({ld_byte, ld_lo}),
+      .raddr_next(fetch_next),
+      .rdata     (ram_data)
   );
 
   wire [15:0] instr = use_ram ? ram_data : rom_data;
@@ -124,11 +132,11 @@ module tt_um_atlasmountainz_protocol_emulator (
       .od_pull (od_pull),
       .od_pp   (od_pp),
       .rom_addr(rom_addr),
-      .rom_addr_rep(rom_addr_rep),
+      .fetch_next(fetch_next),
       .rom_data(instr)
   );
 
-  // The ROM has one page: it is read with the PC alone (page 1 mirrors page 0 in ROM mode).
+  // The ROM has one page: it is read with the PC alone (every page reads the same ROM words in ROM mode).
   rom u_rom (
       .addr(rom_addr[7:0]),
       .data(rom_data)
