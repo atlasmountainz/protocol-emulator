@@ -34,7 +34,7 @@ the timing windows:
 | `test_spi_master_fast.py` | 13 | SPI master at 5 MHz (schedule `0,1,0,2`) and 8.33 MHz (`0,1,0,1`): SCK period and duty from edge timestamps, MOSI setup and hold, CS_N timing, MISO sampling window; 17 firmware mutants |
 | `test_usb_ls_rx_rtl.py` | 3 | the low-speed USB receiver (`docs/usb-low-speed.md`) on pins only: known packets, ±1.5 % bit rate with jitter and skew, wrong CRCs / PID / stuffing violation and recovery; the same scenarios run on the instruction-set model in `test_usb_ls_rx_model.py` (pure Python, 25 tests) against the bus model `test/usb_ls.py` (`test_usb_ls_model.py`, 55 tests, published CRC check values) |
 | `test_usb_ls_host_rtl.py` | 2 | the low-speed USB host (`docs/usb-low-speed.md`) on pins only, against the device model of `usb_host_bus.py`: bus reset, keep-alives, SETUP + DATA0 decoded with the reference model, every transition against the bit grid, EOPs, the release of the lines, no contention, the handshake shown on `uo` (ACK at -1.5 %, NAK at +1.5 % after a request that needs bit stuffing). On the instruction-set model: `test_usb_ls_host_model.py` (35 tests, 8 firmware mutants), pure Python |
-| `test_big.py` | 2 | three protocols at the same time from a two-page image (`big.asm`, 379 words, `docs/examples-multi.md`): an SPI target in page 0 (every command and 40 random frames, every MISO bit against the reference model of `test_spi_target.py`, modes 0 and 3), the I2C target with 16 registers and the UART status line in page 1, all through the pins at once |
+| `test_big.py` | 2 | three protocols at the same time from a two-page image (`big.asm`, 380 words, `docs/examples-multi.md`): an SPI target in page 0 (every command and 40 random frames, every MISO bit against the reference model of `test_spi_target.py`, modes 0 and 3), the I2C target with 16 registers and the UART status line in page 1, all through the pins at once |
 | `test_multi.py` | 2 | three protocols at the same time from one image (`docs/examples-multi.md`): random I2C register traffic at 400 kHz and all 16 registers at 100 kHz on thread 2, while threads 0 and 1 drive a WS2812 strip and thread 3 sends UART lines; the LED waveform must be exactly the stand-alone program's, to the clock, and every UART frame on the 432-clock grid |
 | `test_swd_can_rtl.py` | 4 | the SWD host and the CAN receiver (`docs/examples-swd-can.md`) on pins only: the SWD power-up sequence against a debug-port model with WAIT answers and a wrong parity bit, nobody there, FAULT; CAN frames at 1 % off with jitter received and acknowledged in the ACK slot, a wrong CRC and an error flag not acknowledged, listen-only. The same and many more scenarios run on the instruction-set model in `test_swd_model.py` (34 tests, 8 firmware mutants) and `test_can_model.py` (42 tests, 10 firmware mutants), pure Python |
 | `test_isa_v2_rtl.py` | 21 | the ISA v2 instructions on the real chip: ALU with carry and borrow corner values, every branch condition taken and not taken, data memory (direct, X-indexed, wraparound, per thread), `JMPA` / `CALLA` / `RETL` lookup tables, wide pin access, the push-pull mode of the `uio` pads (`PPA`: driven high and low, the loader's pads never), undefined sub-opcodes as `NOP`, every kind of thread schedule (default, `0,1,0,2`, `0,1,0,1`, ... , an illegal one, none sent); a two-page program (`CALLF` there and `RET` back, `JMPF` both ways, `CALLA` / `RETL` / `JMPA` in page 1, `SPAWN` from page 1, the `PC` wrapping within page 1) clock for clock against the model with four schedules, and the loader taking page 1 after the schedule byte |
@@ -55,7 +55,7 @@ clear, memory wraparound, ...) must all be hit across the seeds, otherwise the r
 
 Latest runs on the final design: 100 of 100 seeds match with the program in the ROM, and 100 of 100 match with
 each program loaded into the program memory over the pins with its own schedule. In the loaded runs every random
-program has random code in page 1 too (up to 512 words) and a fixed header that sends thread 0 there and back, so
+program has random code in page 1 too (up to 384 words) and a fixed header that sends thread 0 there and back, so
 `JMPF` / `CALLF` in both directions, returns across pages and `SPAWN` from page 1 are all required counters; in the
 ROM (one page, where page 1 is page 0 again) the program is at most 256 words. The model itself has 496 pure-Python
 tests with hand-derived expected values; 17 deliberate
@@ -80,8 +80,8 @@ slots forwards the new `PC` with the old page (3 of 8 fail).
 
 ## 4. Formal proofs (`formal/`, Yosys + z3)
 
-Run with `formal/run.sh`, and in CI by `.github/workflows/formal.yaml` (one job per proof, and one that runs the
-broken CPUs below, on every push that changes the CPU or the proofs). The harnesses wrap the real `src/cpu.v`; the
+Run with `formal/run.sh`, or in CI by hand with `.github/workflows/formal.yaml` (one job per proof, and one that
+runs the broken CPUs below). The harnesses wrap the real `src/cpu.v`; the
 only change is a set of observation ports compiled in under `ifdef FORMAL`, so the chip's RTL is unchanged.
 
 - **Pipeline invariants** (`formal/pipeline.v`), proved inductively for every state reachable from reset, with
@@ -89,8 +89,8 @@ only change is a set of observation ports compiled in under `ifdef FORMAL`, so t
   constant, so the proof covers the default schedule and all the faster ones, including the program-counter
   forwarding path that a thread owning two slots needs): the instruction being executed belongs to the thread that the schedule fetched in the
   previous clock; the fetch address is always that thread's page and program counter; the instruction register holds the
-  word at that page and program counter (the program memory is 512 arbitrary words); the slot counter advances by
-  exactly one every clock. Result with the two-page memory: base case and induction both pass.
+  word at that page and program counter (the program memory is 512 arbitrary words, one for every {page, `PC`}, which covers the real one); the slot counter advances by
+  exactly one every clock. Result with pages and the push-pull mode: base case and induction both pass.
 - **Thread isolation** (`formal/isolation.v`), for each of the four threads: two copies of the CPU receive the
   same pins and have the same program memory, and thread T starts in the same state in both, but the other
   three threads start in arbitrary, different states. The proof is that thread T then stays identical in both
@@ -99,7 +99,12 @@ only change is a set of observation ports compiled in under `ifdef FORMAL`, so t
   spawns T); everything else the other threads can do is covered. Thread T's 16 bytes of data memory are
   part of the compared state, and the schedule is an arbitrary legal table shared by both copies. Result: proved for
   all four threads (base case and induction step both pass; the relation is preserved by every clock step, so
-  the induction depth is 2).
+  the induction depth is 2) on the CPU before the push-pull mode and the pages. **Not yet re-proved on the final
+  CPU:** with two copies of the CPU and every {page, `PC`} of program memory arbitrary, the proof did not finish in
+  the time and memory available here (several hours) or on a GitHub-hosted runner, which ran out of resources. The
+  random differential test (section 2, 100 seeds with fast schedules and both pages) and the mutation checks
+  (section 3) cover the new logic in the meantime; the proof can be run with `DEPTH=2 formal/run.sh iso0` (to
+  `iso3`) on a machine with more memory.
 - **The proofs can fail:** `formal/run.sh mutant` runs them against three deliberately broken CPUs: (1) a thread's
   shift result depends on the next thread's program counter, (2) a memory load reads the next thread's data memory
   (both against the isolation proof, all four threads), (3) the program-counter forwarding path is removed (against

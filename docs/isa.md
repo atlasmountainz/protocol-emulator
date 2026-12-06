@@ -74,8 +74,8 @@ Programs that rely on that (see `firmware/echo.asm`) get synchronisation for fre
 
 ## Pages
 
-16-bit instructions, 8-bit program counter. The loadable program memory has **512 words in two pages of 256**
-(`docs/loading.md`); the ROM has one page of 256. Unused ROM addresses read as `HALT`.
+16-bit instructions, 8-bit program counter. The loadable program memory has **384 words: page 0 of 256 and page 1 of 128**
+(`docs/loading.md`; in page 1, `PC` 128 to 255 read the same words as 0 to 127); the ROM has one page of 256. Unused ROM addresses read as `HALT`.
 
 Every address field in the instruction set is 8 bits, so every jump, branch, `DJNZ`, `CALL`, `JPIN`, `SPAWN`, `JMPA`
 and `CALLA` goes to a word **in the page the thread is in**, and the `PC` wraps from 255 to 0 within its page. Each
@@ -96,7 +96,7 @@ in the wrong page). In the ROM (one page) page 1 reads the same words as page 0.
 
 Why pages and not a 9-bit `PC`: every instruction that holds an address uses all 16 bits already, so a longer
 address would have meant a new encoding for every jump. With pages, every existing program, encoding and timing proof
-stays valid, and a jump within a page costs exactly what it did. `firmware/examples/big.asm` (379 words: an SPI
+stays valid, and a jump within a page costs exactly what it did. `firmware/examples/big.asm` (380 words: an SPI
 target filling page 0, an I2C target and a UART in page 1) is the example.
 
 ## Instructions

@@ -1,4 +1,4 @@
-; Three protocols at once from one program image that does not fit in one page (two pages, 512 words):
+; Three protocols at once from one program image that does not fit in one page (both pages: 256 + 128 words):
 ;   threads 0 + 1 : SPI target, modes 0 and 3 (firmware/examples/spi_target.asm, unchanged, 252 words): SCK = ui[0],
 ;                   MOSI = ui[1], CS_N = ui[2], MISO = uo[0]                                            (page 0)
 ;   thread 2      : I2C target at address 0x2A with 16 read/write registers (the same code as in multi.asm):

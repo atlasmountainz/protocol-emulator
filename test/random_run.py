@@ -3,7 +3,7 @@
 
 Usage: python3 random_run.py [--ram] [NUM_SEEDS] [FIRST_SEED]
 
---ram loads each program into the chip's loadable program memory over the pins (both pages, 512 words:
+--ram loads each program into the chip's loadable program memory over the pins (both pages, 384 words:
 the random programs then have random code in page 1 as well) instead of using the simulation-only ROM,
 with a random thread schedule (gen_schedule(seed), byte 512 of the load, between the pages; about one
 seed in eight gets an illegal one, which the chip must ignore). Without --ram the

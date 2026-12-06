@@ -3,7 +3,7 @@
 The chip runs one of two programs:
 
 - **the built-in ROM firmware** (UART, SPI, I2C or UART echo, picked by the mode pins), or
-- **a program the host loads into the 512-word program memory** (two pages of 256 words), which replaces the ROM
+- **a program the host loads into the 384-word program memory** (page 0 of 256 words, page 1 of 128), which replaces the ROM
   completely.
 
 ## Pins
@@ -22,7 +22,7 @@ The chip runs one of two programs:
    sent **low byte first**, so word 0 is bytes 0 and 1, word 1 is bytes 2 and 3, and so on. Page 0 is
    256 words = 512 bytes. Optionally send one more byte, **byte 512**, the thread schedule (below). A program
    that uses page 1 (more than 256 words, see "Pages" in `docs/isa.md`) then sends page 1: **bytes 513 to
-   1024** are words 256 to 511, again low byte first. Bytes after that are ignored.
+   768** are words 256 to 383, again low byte first. Bytes after that are ignored.
 4. Lower LOAD (set the mode/start pins to the values the program expects at the same time). The CPU
    starts at address 0 about three clocks later.
 
@@ -61,8 +61,9 @@ longer does not write twice.
 
 ## Program memory
 
-- 512 words of 16 bits in two pages of 256: page 0 is the same size as the ROM and the whole 8-bit program counter
-  range; a thread changes page with `JMPF` / `CALLF` (`docs/isa.md`, "Pages").
+- 384 words of 16 bits: page 0 has 256 (the same size as the ROM and the whole 8-bit program counter range) and
+  page 1 has 128 (in page 1, `PC` 128 to 255 read the same words as 0 to 127; a full second page did not fit on the
+  chip, `docs/results.md`). A thread changes page with `JMPF` / `CALLF` (`docs/isa.md`, "Pages").
 - The memory has no reset. After power-up its contents are undefined, so always send the full 512 bytes of page 0.
   `tools/load_image.py` pads the image with `HALT` up to 256 words, so a program that runs off its end stops.
   Page 1 is sent only by programs that use it (the image builder then pads it with `HALT` as well); a program that
@@ -79,7 +80,7 @@ longer does not write twice.
 python3 tools/load_image.py build/image firmware/main.asm firmware/uart_tx.asm
 # -> build/image.bin (512 bytes, in transmission order) and build/image.hex (256 words)
 python3 tools/load_image.py build/big firmware/examples/big.asm
-# -> build/big.bin (1025 bytes: page 0, the schedule byte 0xE4, page 1) and build/big.hex (512 words)
+# -> build/big.bin (769 bytes: page 0, the schedule byte 0xE4, page 1) and build/big.hex (384 words)
 ```
 
 The testbench side of this protocol is `test/loader.py`. The whole directed test suite also runs with the

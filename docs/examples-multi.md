@@ -41,7 +41,7 @@ the other protocols.
 
 ## Bigger than one page: `big.asm`
 
-`firmware/examples/big.asm` (379 words) does the same with an image that does not fit in 256 words. The SPI target
+`firmware/examples/big.asm` (380 words) does the same with an image that does not fit in 256 words. The SPI target
 (`spi_target.asm`, 252 words, threads 0 and 1) fills page 0 by itself, so the I2C target (thread 2) and the UART
 status line (thread 3, now on `uo[1]`, since `uo[0]` is MISO) go in page 1:
 
@@ -52,7 +52,7 @@ status line (thread 3, now on `uo[1]`, since `uo[0]` is MISO) go in page 1:
 | 3 | 1 | UART status line, 115200 baud 8N1 | `uo[1]` TX |
 
 ```
-python3 tools/load_image.py build/big firmware/examples/big.asm      # 1025 bytes: page 0, schedule byte, page 1
+python3 tools/load_image.py build/big firmware/examples/big.asm      # 769 bytes: page 0, schedule byte, page 1
 cd test && make COCOTB_TEST_MODULES=test_big
 python3 tools/timing.py firmware/timing/big_uart.timing
 ```

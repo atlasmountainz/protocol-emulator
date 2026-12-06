@@ -3,7 +3,7 @@
 
 Run with:  cd test && make COCOTB_TEST_MODULES=test_big
 
-The image is 379 words: the SPI target (threads 0 + 1, 252 words) fills page 0, the I2C target with 16 registers
+The image is 380 words: the SPI target (threads 0 + 1, 252 words) fills page 0, the I2C target with 16 registers
 (thread 2) and the UART status line (thread 3) are in page 1. It is loaded through the real pin loader (page 0, the
 schedule byte, page 1), and then, all at the same time and through the pins only:
   * the SPI master of test_spi_target.py sends every command, and random frames, and every MISO bit is compared with
