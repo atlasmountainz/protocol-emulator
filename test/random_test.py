@@ -4,12 +4,12 @@
 Not part of the default `make` run; use `python3 random_run.py` (it sets PROG_HEX / PROG_SEED, and in
 RAM mode PROG_SCHED, see below).
 
-Compared after every clock edge: pc, A, X, C, WAIT counter, running flag and return-stack pointer of
+Compared after every clock edge: pc, page, A, X, C, WAIT counter, running flag and return-stack pointer of
 every thread, the output pins, the open-drain pulls, the channel, and the 4 x 16 bytes of data memory
 (cpu.dmem_q, a packed 512-bit register: byte i of thread t is bits [8*(16*t+i) +: 8]).
 
-In RAM mode (LOAD_RAM=1) the program is loaded over the pins together with a thread schedule (byte 512,
-see docs/loading.md): PROG_SCHED="a,b,c,d" (slot 0 first), default gen_schedule(PROG_SEED). About one in
+In RAM mode (LOAD_RAM=1) the program (both pages) is loaded over the pins together with a thread schedule
+(byte 512, between the pages, see docs/loading.md): PROG_SCHED="a,b,c,d" (slot 0 first), default gen_schedule(PROG_SEED). About one in
 eight generated schedules is illegal; the hardware must then run the default 0 1 2 3, so the model is
 built with effective_schedule(). In ROM mode the schedule is the default.
 """
@@ -26,7 +26,7 @@ from isa_model import Model, STATE_NAMES, DEFAULT_SCHEDULE, effective_schedule, 
 from loader import load_program, LOAD, STROBE, RAM_WORDS
 
 CYCLES = int(os.environ.get("RAND_CYCLES", "6000"))
-# LOAD_RAM=1: send all 256 words over the pins into the program memory and run from there
+# LOAD_RAM=1: send both pages (512 words) over the pins into the program memory and run from there
 # Otherwise the program is in the simulation-only ROM.
 LOAD_RAM = os.environ.get("LOAD_RAM") == "1"
 # PROG_SCHED="0,1,0,2": the schedule to load in RAM mode (default: gen_schedule(PROG_SEED)).
@@ -42,11 +42,11 @@ async def test_random_program(dut):
     seed = int(os.environ["PROG_SEED"])
     rom = load_hex(os.environ["PROG_HEX"])
     if LOAD_RAM:
-        rom = rom[:RAM_WORDS]
+        rom = rom + [0xF000] * (2 * RAM_WORDS - len(rom))
     sched = None                               # the schedule that is loaded (RAM mode only)
     if LOAD_RAM:
         sched = (tuple(int(v) for v in PROG_SCHED.split(",")) if PROG_SCHED else gen_schedule(seed))
-    model = Model(rom, effective_schedule(sched) if sched else DEFAULT_SCHEDULE)
+    model = Model(rom, effective_schedule(sched) if sched else DEFAULT_SCHEDULE, pages=2 if LOAD_RAM else 1)
     rng = random.Random(seed ^ 0x5EED)
 
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
@@ -71,7 +71,7 @@ async def test_random_program(dut):
 
     if LOAD_RAM:
         dut.rst_n.value = 1
-        await load_program(dut, rom + [0xF000] * (RAM_WORDS - len(rom)), rng, sched)
+        await load_program(dut, rom, rng, sched)
         # Release LOAD with the first stimulus pins p0, then p1. The CPU leaves reset when LOAD
         # has gone through the 2-flop synchroniser, i.e. its first live edge sees p0 on sync2.
         p0 = (rng.getrandbits(8), rng.getrandbits(8) & uio_mask)
@@ -100,6 +100,7 @@ async def test_random_program(dut):
         got = []
         for th in range(4):
             got += [(int(cpu.pc_q.value) >> (8 * th)) & 0xFF,
+                    (int(cpu.pg_q.value) >> th) & 1,
                     (int(cpu.a_q.value) >> (8 * th)) & 0xFF,
                     (int(cpu.x_q.value) >> (8 * th)) & 0xFF,
                     (int(cpu.c_q.value) >> th) & 1,

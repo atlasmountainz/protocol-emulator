@@ -5,11 +5,21 @@ Usage: asm.py OUT.v IN1.asm [IN2.asm ...]   (see tools/build_rom.sh)
 
 Syntax: one instruction per line, `;` starts a comment, `label:` defines a label.
 Numbers are decimal or 0x-hex. See docs/isa.md for the instruction set (version 2: ALU, conditional
-branches, data memory, JMPA/CALLA/RETL, wide pin ops).
+branches, data memory, JMPA/CALLA/RETL, wide pin ops, JMPF/CALLF).
+
+Pages: the loadable program memory has two pages of 256 words. `.page 1` on a line of its own starts
+page 1 (address 256; the rest of page 0 is filled with HALT). Every address field is 8 bits and a
+thread runs inside its current page, so a jump, branch, DJNZ, CALL, JPIN or SPAWN must name a label in
+the page it is in (the assembler checks this). A label used as an 8-bit value (LDA, RETL, ...) gives
+its address within its page, for JMPA / CALLA / JMPF / CALLF. `JMPF` / `CALLF` take the page: a
+number, or a label (its page), e.g. `LDA far_label` then `JMPF far_label`.
 """
 import sys
 
-ROM_DEPTH = 256  # 8-bit program counter
+ROM_DEPTH = 256   # the ROM: one page, 8-bit program counter
+PAGE = 256        # words per page of the loadable program memory
+RAM_DEPTH = 512   # two pages
+HALT_WORD = 0xF000
 
 # mnemonic -> (opcode, operand names)
 OPS = {
@@ -87,6 +97,8 @@ OPS = {
     "JMPA": (0xF, []),                      # PC = A
     "CALLA": (0xF, []),                     # push PC+1; PC = A
     "RETL": (0xF, ["imm8"]),                # A = imm8; return
+    "JMPF": (0xB, ["page"]),                # page = p; PC = A (jump to another page)
+    "CALLF": (0xB, ["page"]),               # push {page, PC+1}; page = p; PC = A
 }
 
 # Sub-operation field (bits 11:8) of the v2 mnemonics that share an opcode with a v1 one.
@@ -100,17 +112,35 @@ WIDE_PIN = {"IN": 0, "INH": 1, "OUTA": 2, "ODRVA": 3, "PPA": 4}
 MEM_OPS = {"LDM": 0x00, "LDMX": 0x40, "STM": 0x80, "STMX": 0xC0}
 
 
+ADDR_OPERANDS = ("addr",)
+
+
 def num(tok, labels=None):
     if labels is not None and tok in labels:
         return labels[tok]
     return int(tok, 0)
 
 
-def encode(mn, args, labels, lineno):
+def encode(mn, args, labels, lineno, here=0):
+    """Encode one instruction at address `here` (its page decides which labels it may jump to)."""
     op, names = OPS[mn]
     if len(args) != len(names):
         raise SystemExit(f"line {lineno}: {mn} takes {len(names)} operand(s), got {len(args)}")
-    v = {n: num(a, labels) for n, a in zip(names, args)}
+    v = {}
+    for n, a in zip(names, args):
+        if a in labels:
+            full = labels[a]
+            if n == "page":
+                v[n] = full // PAGE
+            elif n in ADDR_OPERANDS:
+                if full // PAGE != here // PAGE:
+                    raise SystemExit(f"line {lineno}: {mn} {a}: label '{a}' is in page {full // PAGE}, "
+                                     f"this instruction in page {here // PAGE} (use JMPF / CALLF)")
+                v[n] = full % PAGE
+            else:
+                v[n] = full % PAGE        # an 8-bit value: the address within its page
+        else:
+            v[n] = int(a, 0)
 
     def rng(name, hi):
         if not 0 <= v[name] <= hi:
@@ -130,6 +160,9 @@ def encode(mn, args, labels, lineno):
         w |= (X_IMM[mn] << 8) | v["imm8"]
     elif mn in ("INH", "OUTA", "ODRVA", "PPA"):
         w |= WIDE_PIN[mn] << 8
+    elif mn in ("JMPF", "CALLF"):
+        rng("page", 1)
+        w |= (0x5 << 8) | ((1 if mn == "CALLF" else 0) << 1) | v["page"]
     elif mn in MEM_OPS:
         rng("off", 15)
         w |= (0xC << 8) | MEM_OPS[mn] | v["off"]
@@ -184,28 +217,50 @@ def encode(mn, args, labels, lineno):
     return w
 
 
-def assemble(text):
-    labels, lines = {}, []
+def assemble(text, depth=RAM_DEPTH):
+    """Assemble `text`. Returns (words, labels); words[i] is the word at address i (page 1, if the
+    program has one, starts at index 256, with HALT words filling the rest of page 0)."""
+    labels, lines = {}, []      # lines: (address, mnemonic, operands, line number)
+    addr = 0
+    page_set = False            # the next instruction's address was set by .page
     for lineno, raw in enumerate(text.splitlines(), 1):
         line = raw.split(";")[0].strip()
         if not line:
+            continue
+        if line.lower().startswith(".page"):
+            parts = line.split()
+            if len(parts) != 2 or parts[1] not in ("0", "1"):
+                raise SystemExit(f"line {lineno}: use '.page 0' or '.page 1'")
+            start = int(parts[1]) * PAGE
+            if start < addr:
+                raise SystemExit(f"line {lineno}: .page {parts[1]}: already at address {addr}")
+            addr = start
+            page_set = True
             continue
         while ":" in line:
             lab, line = line.split(":", 1)
             lab = lab.strip()
             if lab in labels:
                 raise SystemExit(f"line {lineno}: duplicate label '{lab}'")
-            labels[lab] = len(lines)
+            labels[lab] = addr
             line = line.strip()
         if line:
             parts = line.replace(",", " ").split()
             mn = parts[0].upper()
             if mn not in OPS:
                 raise SystemExit(f"line {lineno}: unknown instruction '{parts[0]}'")
-            lines.append((mn, parts[1:], lineno))
-    if len(lines) > ROM_DEPTH:
-        raise SystemExit(f"program too long: {len(lines)} > {ROM_DEPTH} instructions")
-    return [encode(mn, a, labels, ln) for mn, a, ln in lines], labels
+            if addr % PAGE == 0 and addr and not page_set:
+                raise SystemExit(f"line {lineno}: page {addr // PAGE - 1} is full: the PC wraps within a "
+                                 f"page, so start page {addr // PAGE} with '.page {addr // PAGE}' and jump there with JMPF")
+            lines.append((addr, mn, parts[1:], lineno))
+            addr += 1
+            page_set = False
+    if addr > depth:
+        raise SystemExit(f"program too long: {addr} > {depth} words")
+    words = [HALT_WORD] * addr
+    for at, mn, a, ln in lines:
+        words[at] = encode(mn, a, labels, ln, at)
+    return words, labels
 
 
 def emit_verilog(words, src):
@@ -238,7 +293,7 @@ def main():
     dst, srcs = sys.argv[1], sys.argv[2:]
     # Source files are concatenated in order; labels are global across files.
     text = "\n".join(open(s).read() for s in srcs)
-    words, labels = assemble(text)
+    words, labels = assemble(text, ROM_DEPTH)
     open(dst, "w").write(emit_verilog(words, ", ".join(srcs)))
     print(f"assembled {len(words)} instructions from {len(srcs)} file(s) -> {dst}")
 

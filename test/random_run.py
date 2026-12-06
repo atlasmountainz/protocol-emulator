@@ -3,9 +3,10 @@
 
 Usage: python3 random_run.py [--ram] [NUM_SEEDS] [FIRST_SEED]
 
---ram loads each program into the chip's loadable program memory over the pins (all 256 words) instead
-of using the simulation-only ROM, followed by a random thread schedule (gen_schedule(seed), byte 512 of
-the load; about one seed in eight gets an illegal one, which the chip must ignore). Without --ram the
+--ram loads each program into the chip's loadable program memory over the pins (both pages, 512 words:
+the random programs then have random code in page 1 as well) instead of using the simulation-only ROM,
+with a random thread schedule (gen_schedule(seed), byte 512 of the load, between the pages; about one
+seed in eight gets an illegal one, which the chip must ignore). Without --ram the
 schedule is the default 0 1 2 3.
 
 Each seed makes a random program and random pin stimulus, runs it on the RTL (Icarus) and on
@@ -44,6 +45,8 @@ REQUIRED += ["ADD", "ADD_c0", "ADD_c1", "SUB", "SUB_b0", "SUB_b1", "AND", "OR", 
              "INH", "OUTA", "ODRVA", "PPA",
              "LDM", "STM", "LDMX", "STMX", "LDMX_wrap", "STMX_wrap",
              "JMPA", "CALLA", "RETL",
+             "JMPF", "CALLF", "FAR_to0_from0", "FAR_to1_from0", "FAR_to0_from1", "FAR_to1_from1",
+             "RET_far", "SPAWN_page1",
              "BR_undefined", "ACC_undefined", "XIMM_undefined", "WIDE_undefined", "EXT_undefined"]
 
 
@@ -60,7 +63,7 @@ def main():
 
     for seed in range(first, first + n):
         hexf, cov = work / f"prog_{seed}.hex", work / f"cov_{seed}.json"
-        write_hex(gen_program(seed), hexf)
+        write_hex(gen_program(seed, pages=2 if ram else 1), hexf)
         env = dict(os.environ, PROG_SEED=str(seed), PROG_HEX=str(hexf), COV_OUT=str(cov),
                    PYTHONPATH=str(HERE),
                    LOAD_RAM="1" if ram else "0")

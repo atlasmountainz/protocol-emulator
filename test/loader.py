@@ -6,8 +6,11 @@ from cocotb.triggers import ClockCycles
 
 LOAD = 0x20    # uio[5]
 STROBE = 0x10  # uio[4]
-RAM_WORDS = 256
-SCHED_BYTE = 2 * RAM_WORDS    # index of the schedule register: the byte after the 512 program bytes
+RAM_WORDS = 256                # words in page 0 (a program that fits in one page)
+PAGE_WORDS = 256
+SCHED_BYTE = 2 * RAM_WORDS    # index of the schedule register: the byte after the 512 bytes of page 0
+DEFAULT_SCHED = (0, 1, 2, 3)
+HALT_WORD = 0xF000
 
 
 def sched_byte(sched):
@@ -27,19 +30,27 @@ async def _send_byte(dut, byte, rng):
 
 
 async def load_program(dut, words, rng=None, sched=None):
-    """Load `words` (<= RAM_WORDS, low byte of each word first) into the program memory.
+    """Load `words` (low byte of each word first) into the program memory.
 
-    With `sched` (four thread numbers 0..3, slot 0 first) the program must be the full RAM_WORDS words:
-    one more byte, the 513th (byte index 512), is sent after the 512 program bytes with the same strobe
-    sequence, and the chip takes it as the thread schedule, sched[0] | sched[1] << 2 | sched[2] << 4 |
-    sched[3] << 6 (an illegal schedule is ignored by the chip, which then keeps the default 0 1 2 3).
-    Without `sched` the schedule register is not written and keeps its default.
+    Up to 256 words go into page 0. With `sched` (four thread numbers 0..3, slot 0 first) the page must be
+    the full 256 words: one more byte, the 513th (byte index 512), is sent after the 512 bytes of page 0
+    with the same strobe sequence, and the chip takes it as the thread schedule, sched[0] | sched[1] << 2 |
+    sched[2] << 4 | sched[3] << 6 (an illegal schedule is ignored by the chip, which then keeps the default
+    0 1 2 3). Without `sched` the schedule register is not written and keeps its default.
+    A program of more than 256 words (assembled with `.page 1`) is sent as page 0 (padded to 256 words),
+    the schedule byte (the default 0 1 2 3 if `sched` is None) and page 1, padded with HALT to 256 words.
 
     Leaves LOAD high and the CPU held in reset; the caller releases it by lowering LOAD (and
     sets whatever pin values the program should start with). With `rng`, the host is sloppy:
     random setup times and strobe widths, to check that only the strobe's rising edge counts.
     """
-    assert len(words) <= RAM_WORDS
+    page1 = []
+    if len(words) > PAGE_WORDS:
+        assert len(words) <= 2 * PAGE_WORDS
+        page1 = list(words[PAGE_WORDS:]) + [HALT_WORD] * (2 * PAGE_WORDS - len(words))
+        words = words[:PAGE_WORDS]
+        if sched is None:
+            sched = DEFAULT_SCHED
     assert sched is None or len(words) == RAM_WORDS, \
         "the schedule is byte 512: send the whole 256-word image before it"
     dut.ui_in.value = 0
@@ -50,3 +61,6 @@ async def load_program(dut, words, rng=None, sched=None):
             await _send_byte(dut, byte, rng)
     if sched is not None:
         await _send_byte(dut, sched_byte(sched), rng)
+    for w in page1:
+        for byte in (w & 0xFF, w >> 8):
+            await _send_byte(dut, byte, rng)

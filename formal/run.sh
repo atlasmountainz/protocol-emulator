@@ -43,7 +43,7 @@ case "$MODE" in
             }
             mut m1 "s/a_n = {1'b0, a_e\\[7:1\\]};/a_n = {1'b0, a_e[7:1]} ^ {7'b0, pc_q[8*(e ^ 2'd1)]};/"
             mut m2 "s/wire \\[7:0\\]  m_rd   = dmem_q\\[8\\*{e, m_idx} +: 8\\];/wire [7:0]  m_rd   = dmem_q[8*{e ^ 2'd1, m_idx} +: 8];/"
-            mut m3 "s/(e_valid \\&\\& e == ftn)     ? pc_e_new :/(e_valid \\&\\& e == ftn)     ? pc_e :/"
+            mut m3 "s/(e_valid \\&\\& e == ftn)     ? pc_e_new :/(e_valid \\&\\& e == ftn)     ? {pg_e, pc_e} :/"
             BASE_ONLY=1
             CPU="$OUT/cpu_m1.v"; for T in 0 1 2 3; do iso $T mut1_t; done
             CPU="$OUT/cpu_m2.v"; for T in 0 1 2 3; do iso $T mut2_t; done

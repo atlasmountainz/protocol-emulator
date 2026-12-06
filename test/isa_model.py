@@ -43,15 +43,21 @@ class Model:
     Nothing about the RTL's pipeline registers appears here.
     """
 
-    def __init__(self, rom, sched=DEFAULT_SCHEDULE):
+    def __init__(self, rom, sched=DEFAULT_SCHEDULE, pages=2):
+        """`rom`: the program memory, page 0 then page 1 (up to 512 words; the rest reads as HALT).
+        pages=1 models the built-in ROM, which has one page: page 1 reads the same words as page 0."""
         assert valid_schedule(sched), f"illegal schedule {sched}: use effective_schedule()"
-        self.rom = rom + [HALT_WORD] * (256 - len(rom))
+        assert len(rom) <= 256 * pages
+        self.rom = rom + [HALT_WORD] * (256 * pages - len(rom))
+        if pages == 1:
+            self.rom += self.rom
         self.sched = tuple(sched)
         self.cov = {}
         self.reset()
 
     def reset(self):
         self.pc = [0] * 4
+        self.pg = [0] * 4                          # program-memory page of each thread
         self.a = [0] * 4
         self.x = [0] * 4
         self.c = [0] * 4
@@ -93,11 +99,12 @@ class Model:
         if self.wait[t]:
             self.wait[t] -= 1
             return
-        w = self.rom[self.pc[t]]
+        w = self.rom[256 * self.pg[t] + self.pc[t]]
         op, ext = w >> 12, (w >> 8) & 0xF
         imm = w & 0xFF
         pc = self.pc[t]
-        pc_next = (pc + 1) & 0xFF
+        pc_next = (pc + 1) & 0xFF             # the PC wraps within the page
+        pg_next = self.pg[t]
         bit = lambda n: (pins >> n) & 1
         spawn = None
         a, x, cy = self.a[t], self.x[t], self.c[t]    # written back at the end
@@ -261,6 +268,15 @@ class Model:
             elif ext == 4:
                 self.od_pp = a & 0xCF          # push-pull mode; never the loader's pads 4, 5
                 self.hit("PPA")
+            elif ext == 5:                     # JMPF p / CALLF p: page = p, PC = A
+                if w & 2:
+                    self.stack[t][self.sp[t]] = 256 * pg_next + pc_next
+                    self.sp[t] = (self.sp[t] + 1) & 3
+                    self.hit("CALLF")
+                else:
+                    self.hit("JMPF")
+                self.hit(f"FAR_to{w & 1}_from{pg_next}")
+                pg_next, pc_next = w & 1, a
             else:
                 self.hit("WIDE_undefined")     # NOP
         elif op == 0xC:
@@ -273,7 +289,7 @@ class Model:
             a = (a & 0xFE) | bit((w >> 7) & 0xF)
             self.hit("INB")
         elif op == 0xE:
-            self.stack[t][self.sp[t]] = pc_next
+            self.stack[t][self.sp[t]] = 256 * pg_next + pc_next      # return stack: {page, PC}
             self.sp[t] = (self.sp[t] + 1) & 3
             pc_next = imm
             self.hit("CALL")
@@ -284,8 +300,10 @@ class Model:
                 self.hit("HALT")
             elif ext == 0x1:
                 self.sp[t] = (self.sp[t] - 1) & 3
-                pc_next = self.stack[t][self.sp[t]]
+                pg_next, pc_next = divmod(self.stack[t][self.sp[t]], 256)
                 self.hit("RET")
+                if pg_next != self.pg[t]:
+                    self.hit("RET_far")
             elif ext == 0x2:
                 p, v = w & 7, (w >> 3) & 1
                 self.od_pull = (self.od_pull & ~(1 << p)) | ((1 - v) << p)
@@ -313,10 +331,12 @@ class Model:
             elif ext == 0x7:                   # RETL imm8: A = imm8, then return
                 a = imm
                 self.sp[t] = (self.sp[t] - 1) & 3
-                pc_next = self.stack[t][self.sp[t]]
+                pg_next, pc_next = divmod(self.stack[t][self.sp[t]], 256)
                 self.hit("RETL")
             elif 0x8 <= ext <= 0xB:            # SPAWN thread, addr
                 target = ext - 0x8
+                if self.pg[t]:
+                    self.hit("SPAWN_page1")
                 if target == t or not self.act[target]:
                     spawn = (target, imm)
                     self.hit("SPAWN_self" if target == t else "SPAWN_start")
@@ -335,7 +355,7 @@ class Model:
                 self.hit(("STM" if store else "LDM") + ("X" if indexed else ""))
             elif ext == 0xD:                   # JMPA / CALLA: computed jump to A
                 if w & 1:
-                    self.stack[t][self.sp[t]] = pc_next
+                    self.stack[t][self.sp[t]] = 256 * pg_next + pc_next
                     self.sp[t] = (self.sp[t] + 1) & 3
                     self.hit("CALLA")
                 else:
@@ -345,9 +365,10 @@ class Model:
                 self.hit("EXT_undefined")      # 0xE, 0xF: NOP
         self.a[t], self.x[t], self.c[t] = a, x, cy
         self.pc[t] = pc_next
+        self.pg[t] = pg_next
         if spawn:
-            s, addr = spawn
-            self.pc[s], self.a[s], self.x[s], self.c[s] = addr, 0, 0, 0
+            s, addr = spawn                    # the new thread starts in the spawner's page
+            self.pc[s], self.pg[s], self.a[s], self.x[s], self.c[s] = addr, self.pg[t], 0, 0, 0
             self.wait[s], self.sp[s], self.act[s] = 0, 0, 1
 
     @property
@@ -364,7 +385,7 @@ class Model:
         """Everything the RTL exposes, in the order of STATE_NAMES."""
         out = []
         for t in range(4):
-            out += [self.pc[t], self.a[t], self.x[t], self.c[t], self.wait[t], self.act[t],
+            out += [self.pc[t], self.pg[t], self.a[t], self.x[t], self.c[t], self.wait[t], self.act[t],
                     self.sp[t]]
         out += [self.pins_out, self.uio_oe, self.uio_out, self.mb, self.mb_full]
         for t in range(4):
@@ -373,7 +394,7 @@ class Model:
 
 
 STATE_NAMES = tuple(f"{n}{t}" for t in range(4)
-                    for n in ("pc", "a", "x", "c", "wait", "act", "sp")) + (
+                    for n in ("pc", "pg", "a", "x", "c", "wait", "act", "sp")) + (
     "pins_out", "uio_oe", "uio_out", "mb", "mb_full") + tuple(f"mem{t}_{i}" for t in range(4) for i in range(16))
 
 
@@ -386,7 +407,7 @@ def _undefined_word(r, kind):
     if kind == 2:
         return 0x9000 | (r.randrange(3, 16) << 8) | r.randrange(256)    # X op 3..15
     if kind == 3:
-        return 0xB000 | (r.randrange(5, 16) << 8) | r.randrange(256)    # wide pin op 5..15
+        return 0xB000 | (r.randrange(6, 16) << 8) | r.randrange(256)    # wide pin op 6..15
     return 0xF000 | (r.randrange(0xE, 0x10) << 8) | r.randrange(256)    # extended sub-opcode 0xE, 0xF
 
 
@@ -437,8 +458,11 @@ def _idioms():
     return ids
 
 
-def gen_program(seed):
+def gen_program(seed, pages=1):
     """Random assembly program. Every mnemonic is exercised; branch targets are random.
+
+    pages=2 adds a second page of random code (`.page 1`) that JMPF / CALLF / RET / RETL reach; with
+    pages=1 (the one-page ROM) a jump to page 1 runs page 0's code again.
 
     Roughly one program in five is version-1 only (the original instruction mix). The others mix in
     the version-2 instructions, undefined sub-opcodes (which must behave as NOP) and, in most of them,
@@ -501,6 +525,7 @@ def gen_program(seed):
     v2 += [(m, 2, (lambda m=m: f"{m} {imm()}")) for m in ("XADD", "XCMP")]
     v2 += [(m, 2, (lambda m=m: m)) for m in ("INH", "OUTA", "ODRVA", "PPA")]
     v2 += [(m, 3, (lambda m=m: f"{m} {r.randrange(16)}")) for m in ("LDM", "STM", "LDMX", "STMX")]
+    v2 += [("JMPF", 2, lambda: f"JMPF {r.randrange(2)}"), ("CALLF", 2, lambda: f"CALLF {r.randrange(2)}")]
     v2 += [("JMPA", 1, lambda: "JMPA"), ("CALLA", 1, lambda: "CALLA"),
            ("RETL", 2, lambda: f"RETL {imm()}"),
            ("UNDEF", 4, lambda: f"RAW{r.randrange(5)}")]
@@ -522,6 +547,11 @@ def gen_program(seed):
     for t in (1, 2, 3):
         cur[0] = len(lines)
         lines.append(f"SPAWN {t} {addr()}")
+    # With two pages: thread 0 visits page 1 (CALLF there and RET back, JMPF within page 1, JMPF back to
+    # page 0) through the fixed header that page 1 starts with (below).
+    if pages == 2:
+        lines += ["LDA 0", "CALLF 1", "LDA 6", "JMPF 1"]
+        back = len(lines)
     # ... then (version 2 programs) the prelude, then random code (shared by all threads).
     if v2_scale and r.random() < 0.8:
         idioms = [f for f in _idioms() if r.random() < 0.55]
@@ -533,14 +563,29 @@ def gen_program(seed):
     while len(lines) < n + 3:
         cur[0] = len(lines)
         lines.append(gens[r.choices(names, weights)[0]]())
+    if pages == 2:                             # page 1: more random code (its addresses are 0..255 again)
+        n = r.randint(40, 256)
+        first = len(lines) + 1
+        lines.append(".page 1")
+        lines += ["NOP", "LDA 4", "JMPF 1", "NOP", f"SPAWN {r.randrange(1, 4)} {r.randrange(8, 40)}", "RET",
+                  f"LDA {back}", "JMPF 0"]
+        while len(lines) < first + n:
+            cur[0] = len(lines) - first
+            lines.append(gens[r.choices(names, weights)[0]]())
     raw = {}
     for i, line in enumerate(lines):
         if line.startswith("RAW"):             # undefined sub-opcode: assembled as NOP, patched below
             raw[i], lines[i] = _undefined_word(r, int(line[3:])), "NOP"
     words, _ = asm.assemble("\n".join(lines))
-    for i, word in raw.items():
-        words[i] = word
+    for i, word in raw.items():                # line index -> word address (page 1 starts at 256)
+        at = i if i < first_page1(lines) else 256 + i - first_page1(lines)
+        words[at] = word
     return words
+
+
+def first_page1(lines):
+    """Index of the first line of page 1 in a gen_program line list (len(lines) if none)."""
+    return lines.index(".page 1") + 1 if ".page 1" in lines else len(lines)
 
 
 def gen_schedule(seed):
@@ -566,5 +611,5 @@ def gen_schedule(seed):
 
 
 def write_hex(words, path):
-    rom = words + [HALT_WORD] * (256 - len(words))
+    rom = words + [HALT_WORD] * ((256 if len(words) <= 256 else 512) - len(words))
     Path(path).write_text("\n".join(f"{w:04X}" for w in rom) + "\n")

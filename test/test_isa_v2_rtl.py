@@ -438,7 +438,7 @@ ODRVA_SRC = """
 ODRVA_OE_SEQ = [0x00, 0x59, 0x0F, 0xFF, 0xF7, 0xD7, 0x00]      # first sample (reset value), then each change
 
 # undefined sub-opcodes are NOPs: none of these words may change A or X or jump anywhere
-UNDEFINED_WORDS = [0x4900, 0x4A05, 0x4F00, 0x6900, 0x6FFF, 0x9300, 0x9F55, 0xB500, 0xBF12, 0xFE00, 0xFFFF]
+UNDEFINED_WORDS = [0x4900, 0x4A05, 0x4F00, 0x6900, 0x6FFF, 0x9300, 0x9F55, 0xB600, 0xBF12, 0xFE00, 0xFFFF]
 UNDEF_SRC = ("LDA 0x55\nLDX 0x66\n" + "NOP\n" * len(UNDEFINED_WORDS) + RES + "\nTXA\n" + RES + "\nOUT 0x77\nHALT")
 UNDEF_RAW = {2 + i: w for i, w in enumerate(UNDEFINED_WORDS)}
 
@@ -823,3 +823,103 @@ async def test_branch_and_wait_timing_on_a_fast_schedule(dut):
         uo, _ = await capture(dut, TIMING_WINDOW)
         errs += check_timing(uo, cpt, f"timing sched={sched}")
     assert not errs, "\n".join(errs)
+
+
+# ---- two pages (docs/isa.md, "Pages") ------------------------------------------------------------------------
+
+# Every way of changing or keeping the page: CALLF there and RET back, JMPF within page 1 and back to page 0,
+# CALLA / RETL / JMPA inside page 1, SPAWN from page 1 (thread 1 starts there), the PC wrapping from the end of
+# page 1 to its start, and a page-1 subroutine that thread 0 runs in a tight loop (with a fast schedule its
+# next fetch address comes from the forwarding path, page included). Pin 0..3 = thread 0, 4..7 = thread 1.
+PAGES_SRC = """
+        LDA  sub
+        CALLF sub
+        PIN  0 0
+        LDA  p1
+        JMPF p1
+        HALT
+    back:
+        LDX  6
+    lp: LDA  sub
+        CALLF sub
+        PIN  2 1
+        PIN  2 0
+        DJNZ lp
+        HALT
+.page 1
+    sub:  PIN 0 1
+          RET
+    p1:   SPAWN 1 t1
+          LDA tbl
+          CALLA
+          OUTA
+          LDA wrap_end
+          JMPA
+    t1:   PIN 4 1
+          PIN 5 1
+          PIN 4 0
+          HALT
+    tbl:  RETL 0x0A
+    wrap_start:
+          LDA back
+          JMPF back
+""" + "NOP\n" * 230 + """
+    wrap_end:
+          PIN 3 1
+"""
+
+
+def pages_words():
+    words, labels = asm.assemble(PAGES_SRC)
+    assert labels["wrap_end"] == 511, labels["wrap_end"]       # the last word of page 1: the PC then wraps
+    return words
+
+
+@cocotb.test()
+async def test_two_pages_match_the_model(dut):
+    """A two-page program loaded over the pins (page 0, the schedule byte, page 1) does exactly what the reference
+    model does, clock for clock, with the default schedule and two fast ones."""
+    import isa_model
+    await boot(dut)
+    words = pages_words()
+    for sched in (None, (0, 1, 0, 1), (0, 1, 0, 2), (1, 0, 3, 0)):
+        await start_prog(dut, words, sched)
+        uo, _ = await capture(dut, 1200)
+        m = isa_model.Model(list(words), sched or isa_model.DEFAULT_SCHEDULE, pages=2)
+        exp = []
+        for _ in range(1200):
+            m.clock(0)
+            exp.append(m.pins_out)
+        # the RTL leaves reset a fixed number of clocks after LOAD falls (the synchroniser): align on the first change
+        def changes(seq):
+            ch = [(i, v) for i, v in enumerate(seq) if i and v != seq[i - 1]]
+            return [(i - ch[0][0], v) for i, v in ch] if ch else []
+        got, want = changes(uo), changes(exp)
+        assert got == want[:len(got)] and len(got) >= len(want) - 2, \
+            f"sched {sched}:\n rtl   {[(i, hex(v)) for i, v in got]}\n model {[(i, hex(v)) for i, v in want]}"
+        assert len(want) > 20, f"sched {sched}: the program did too little ({len(want)} changes)"
+
+
+@cocotb.test()
+async def test_loader_page_1_follows_the_schedule_byte(dut):
+    """The same image with and without page 1: without it (512 bytes + no schedule byte) the program never reaches
+    page 1's code; bytes after the end of page 1 are ignored."""
+    await boot(dut)
+    words = asm.assemble("LDA x\nJMPF x\n.page 1\nx: OUT 0x5A\nHALT")[0]
+    await start_prog(dut, words)                            # page 0, schedule 0,1,2,3, page 1
+    uo, _ = await capture(dut, 200)
+    assert uo[-1] == 0x5A, hex(uo[-1])
+    # extra bytes after page 1 (an OUT 0x77 over the first words, if they were taken) change nothing
+    import loader
+    dut.rst_n.value = 0
+    await ClockCycles(dut.clk, 10)
+    dut.rst_n.value = 1
+    await ClockCycles(dut.clk, 2)
+    await load_program(dut, words)
+    for _ in range(4):
+        for byte in (0x77, 0x20):
+            await loader._send_byte(dut, byte, None)
+    dut.ui_in.value = 0
+    dut.uio_in.value = 0
+    uo, _ = await capture(dut, 200)
+    assert uo[-1] == 0x5A, hex(uo[-1])

@@ -479,7 +479,7 @@ def test_undefined_branch_condition_never_branches(word):
     assert (m.a[0], m.x[0], m.pins_out) == (0x55, 0x66, 0x77)
 
 
-@pytest.mark.parametrize("word", [0x6900, 0x69FF, 0x6F12, 0x9300, 0x9377, 0x9F01, 0xB500, 0xB5FF, 0xBF00,
+@pytest.mark.parametrize("word", [0x6900, 0x69FF, 0x6F12, 0x9300, 0x9377, 0x9F01, 0xB600, 0xB6FF, 0xBF00,
                                   0xFE00, 0xFE12, 0xFF00, 0xFFFF])
 def test_undefined_subopcodes_are_nop(word):
     m = run("LDA 0x55\nLDX 0x66\nLDA 0\nSUB 1\nNOP\nOUT 0x77\nHALT", raw={4: word})
@@ -789,9 +789,10 @@ def test_two_threads_count_independently_on_a_fast_schedule():
 # ----------------------------------------------------------------------------------------------
 
 def test_state_vector_layout():
-    assert len(STATE_NAMES) == 4 * 7 + 5 + 64
-    assert STATE_NAMES[28:33] == ("pins_out", "uio_oe", "uio_out", "mb", "mb_full")
-    assert STATE_NAMES[33] == "mem0_0" and STATE_NAMES[33 + 16 + 5] == "mem1_5" and STATE_NAMES[-1] == "mem3_15"
+    assert len(STATE_NAMES) == 4 * 8 + 5 + 64
+    assert STATE_NAMES[:3] == ("pc0", "pg0", "a0")
+    assert STATE_NAMES[32:37] == ("pins_out", "uio_oe", "uio_out", "mb", "mb_full")
+    assert STATE_NAMES[37] == "mem0_0" and STATE_NAMES[37 + 16 + 5] == "mem1_5" and STATE_NAMES[-1] == "mem3_15"
     m = run("LDA 0x31\nSTM 5\nSPAWN 2, 4\nHALT\nLDA 0x42\nSTM 9\nHALT")
     st = dict(zip(STATE_NAMES, m.state()))
     assert st["mem0_5"] == 0x31 and st["mem2_9"] == 0x42 and st["mem1_5"] == 0 and st["mem3_9"] == 0
@@ -825,7 +826,7 @@ def test_generators_exercise_every_required_coverage_counter():
     total = {}
     for seed in range(1, 41):
         rng = random.Random(seed ^ 0x5EED)
-        model = Model(gen_program(seed), effective_schedule(gen_schedule(seed)))
+        model = Model(gen_program(seed, pages=2), effective_schedule(gen_schedule(seed)))
         hold = rng.choice([1, 1, 2, 5, 20])
         ui = uio = 0
         for cyc in range(6000):
@@ -913,3 +914,155 @@ def test_rtl_schedule_without_thread_0():
     rtl = rtl_module()
     uo, _ = model_pins(rtl.assemble("PIN 1 1\nPIN 2 1\nSPAWN 1, 0\nHALT"), (1, 2, 1, 3), 0, 0, 400)
     assert set(uo) == {0x01}
+
+
+# ----------------------------------------------------------------------------------------------
+# two pages: JMPF / CALLF, the return stack keeps the page, SPAWN inherits it (docs/isa.md, "Pages")
+# ----------------------------------------------------------------------------------------------
+
+def test_far_instruction_encodings():
+    w, labels = asm.assemble("LDA far\nJMPF far\nCALLF 0\nCALLF far\n.page 1\nfar: NOP")
+    assert labels["far"] == 256 and len(w) == 257
+    assert w[:4] == [0x6000, 0xB501, 0xB502, 0xB503]       # LDA gives the address within its page
+    assert w[256] == 0xF400
+
+
+def test_page_1_starts_at_256_and_page_0_is_padded_with_halt():
+    w, _ = asm.assemble("NOP\n.page 1\nNOP\nNOP")
+    assert len(w) == 258 and w[0] == 0xF400 and set(w[1:256]) == {0xF000} and w[256:] == [0xF400, 0xF400]
+
+
+@pytest.mark.parametrize("src,msg", [
+    ("JMP b\n.page 1\nb: NOP", "page 1"),                  # a near jump cannot leave its page
+    ("CALL b\n.page 1\nb: NOP", "page 1"),
+    ("SPAWN 1 b\n.page 1\nb: NOP", "page 1"),
+    (".page 1\nJPIN 3 1 b\n.page 0\nb: NOP", "already"),     # pages go forward
+    (".page 1\nJZ b\nb: NOP\nJNZ c\n", None),                 # fine: c is undefined -> int() error below
+])
+def test_page_errors(src, msg):
+    if msg is None:
+        with pytest.raises(ValueError):
+            asm.assemble(src)
+        return
+    with pytest.raises(SystemExit) as e:
+        asm.assemble(src)
+    assert msg in str(e.value)
+
+
+def test_a_full_page_must_not_run_into_the_next():
+    with pytest.raises(SystemExit) as e:
+        asm.assemble("NOP\n" * 257)
+    assert "page 0 is full" in str(e.value)
+    assert len(asm.assemble("NOP\n" * 256)[0]) == 256
+    with pytest.raises(SystemExit):
+        asm.assemble(".page 1\n" + "NOP\n" * 257)          # past the end of page 1
+
+
+def test_rom_is_one_page():
+    with pytest.raises(SystemExit) as e:
+        asm.assemble("NOP\n.page 1\nNOP", asm.ROM_DEPTH)
+    assert "too long" in str(e.value)
+
+
+def test_jmpf_callf_ret_between_pages():
+    src = """
+        LDA  sub
+        CALLF sub            ; page 0 -> page 1, return address 0:2 on the stack
+        OUT  0x11            ; back here after the RET
+        LDA  tail
+        JMPF tail
+        HALT
+    .page 1
+    sub:  OUT 0x22
+          RET                ; back to page 0
+    tail: OUT 0x33
+          HALT
+    """
+    m = run(src)
+    assert [v for _, v in m.pin_log] == [0x22, 0x11, 0x33]
+    assert (m.pg[0], m.pc[0]) == (1, 3)                    # halted at tail + 1 in page 1
+    assert m.cov["CALLF"] == 1 and m.cov["JMPF"] == 1 and m.cov["RET_far"] == 1
+
+
+def test_near_jumps_and_the_pc_stay_in_the_page():
+    # page 1 address 255 runs into address 0 of page 1, not page 0
+    src = "LDA 255\nJMPF 1\nHALT\n.page 1\nOUT 0x44\nHALT\n" + "NOP\n" * 253 + "OUT 0x55"
+    m = run(src)
+    assert [v for _, v in m.pin_log] == [0x55, 0x44]
+    assert m.pg[0] == 1
+
+
+def test_calla_jmpa_and_retl_keep_the_page():
+    src = """
+        LDA  far
+        JMPF far
+    .page 1
+    far:  LDA tbl
+          CALLA              ; pushes {page 1, next}
+          OUTA               ; A = 0x77 from RETL
+          LDA back
+          JMPA               ; stays in page 1
+          HALT
+    back: OUT 0x66
+          HALT
+    tbl:  RETL 0x77
+    """
+    m = run(src)
+    assert [v for _, v in m.pin_log] == [0x77, 0x66]
+    assert m.pg[0] == 1
+
+
+def test_spawn_starts_the_thread_in_the_spawners_page():
+    src = """
+        LDA  p1
+        JMPF p1
+        HALT
+    t1:  OUT 0x01            ; page 0 code at the same in-page address as page 1's t1b
+         HALT
+    .page 1
+    p1:  SPAWN 1 t1b         ; thread 1 starts in page 1
+         HALT
+    t1b: OUT 0x99
+         HALT
+    """
+    m = run(src)
+    assert [v for _, v in m.pin_log] == [0x99]
+    assert m.pg[1] == 1
+
+
+def test_one_page_rom_mirrors_page_0():
+    src = "LDA 3\nJMPF 1\nOUT 0x10\nOUT 0x20\nHALT"
+    rom = Model(words_of(src), DEFAULT, pages=1)
+    rom.run(40)
+    assert rom.pins_out == 0x20 and rom.pg[0] == 1           # page 1 of the ROM is page 0 again
+    ram = Model(words_of(src), DEFAULT, pages=2)
+    ram.run(40)
+    assert ram.pins_out == 0x01 and ram.act[0] == 0          # unloaded page 1 reads as HALT here
+
+
+def test_wide_op_6_to_15_are_still_nop():
+    for word in (0xB600, 0xB7FF, 0xBF00):
+        m = run("LDA 0x55\nNOP\nOUT 0x77\nHALT", raw={1: word})
+        assert (m.a[0], m.pg[0], m.pc[0], m.pins_out) == (0x55, 0, 3, 0x77)
+
+
+def test_load_image_layout(tmp_path):
+    sys.path.insert(0, str(ROOT / "tools"))
+    import load_image
+    one = tmp_path / "one.asm"
+    one.write_text("OUT 1\nHALT")
+    two = tmp_path / "two.asm"
+    two.write_text("LDA x\nJMPF x\n.page 1\nx: OUT 2\nHALT")
+    w1 = load_image.build_image([one])
+    w2 = load_image.build_image([two])
+    assert len(w1) == 256 and len(w2) == 512 and w2[256] == 0x2002
+    import subprocess
+    for name, sched, size in (("one", None, 512), ("one", "0,1,0,2", 513), ("two", None, 1025), ("two", "0,1,0,1", 1025)):
+        args = [sys.executable, str(ROOT / "tools" / "load_image.py")] + (["--sched", sched] if sched else []) + \
+               [str(tmp_path / f"o_{name}"), str(tmp_path / f"{name}.asm")]
+        subprocess.run(args, check=True, capture_output=True)
+        data = (tmp_path / f"o_{name}.bin").read_bytes()
+        assert len(data) == size, (name, sched, len(data))
+        if size == 1025:
+            assert data[512] == (0xE4 if sched is None else 0x44)    # the schedule byte sits between the pages
+            assert data[513:515] == bytes([0x02, 0x20])              # page 1, word 0, low byte first

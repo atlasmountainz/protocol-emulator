@@ -4,8 +4,13 @@
  * Four hardware threads share one program memory and one set of pins. They take turns in a fixed
  * schedule (default: thread 0, 1, 2, 3, ..., one clock each), one instruction per turn, so a thread's
  * timing is exact and does not depend on what the other threads are doing. Each thread has its own
- * PC, A, X, C, stall counter, 4-deep return stack and 16 bytes of private data memory. The pins,
+ * PC, page, A, X, C, stall counter, 4-deep return stack and 16 bytes of private data memory. The pins,
  * the open-drain controls and a one-byte blocking channel are shared. See docs/isa.md.
+ *
+ * Pages: the program memory is 512 words, two pages of 256. Every address field of the instruction set
+ * is 8 bits, so a thread runs inside its current page (PC wraps within it); JMPF / CALLF change the
+ * page (to the address in A), the return stack keeps the page with the address, and SPAWN starts a
+ * thread in the page of the thread that spawns it. Programs of up to 256 words never leave page 0.
  *
  * Pipeline:
  *   fetch   clock k   : read the instruction of the thread that owns this slot from `fetch address`
@@ -30,16 +35,18 @@ module cpu #(
     output reg  [7:0]  od_pull,    // open-drain pins: 1 = pull the line low, 0 = released
     output reg  [7:0]  od_pp,      // push-pull mode of the uio pads (PPA): 1 = the pad is driven,
                                    // low if od_pull else high; 0 = open drain (reset). Pads 4, 5 never.
-    output wire [7:0]  rom_addr,   // fetch address
-    output wire [127:0] rom_addr_rep, // 16 copies of rom_addr, one per instruction bit
+    output wire [8:0]  rom_addr,   // fetch address {page, PC}
+    output wire [143:0] rom_addr_rep, // 16 copies of rom_addr, one per instruction bit
     input  wire [15:0] rom_data    // instruction at rom_addr
 `ifdef FORMAL
     ,  // observation ports for the formal proofs (formal/); not present in the chip
     output wire [31:0]  f_pc, f_a, f_x,
     output wire [3:0]   f_c, f_act,
     output wire [47:0]  f_wait,
-    output wire [7:0]   f_sp, f_fa,
-    output wire [127:0] f_stack,
+    output wire [7:0]   f_sp,
+    output wire [8:0]   f_fa,
+    output wire [3:0]   f_pg,
+    output wire [143:0] f_stack,
     output wire [511:0] f_mem,
     output wire [15:0]  f_ir,
     output wire [1:0]   f_slot, f_ethr,
@@ -66,8 +73,9 @@ module cpu #(
   reg [31:0]  x_q;       // index / loop counters
   reg [3:0]   c_q;       // carry flags
   reg [47:0]  wait_q;    // remaining stall turns
+  reg [3:0]   pg_q;      // program-memory pages
   reg [7:0]   sp_q;      // return-stack pointers (2 bits each, circular)
-  reg [127:0] stack_q;   // return stacks: entry i of thread t at bits [8*(4*t+i) +: 8]
+  reg [143:0] stack_q;   // return stacks: entry i of thread t at bits [9*(4*t+i) +: 9], {page, PC}
   reg [511:0] dmem_q;    // data memory: byte i of thread t at bits [8*(16*t+i) +: 8]
   reg [3:0]   act_q;     // thread is running
 
@@ -77,7 +85,7 @@ module cpu #(
 
   // ---- Pipeline registers -------------------------------------------------------------------
   reg [1:0]   slot;      // schedule slot being fetched this clock
-  reg [7:0]   fa;        // fetch address for the thread that owns `slot`
+  reg [8:0]   fa;        // fetch address {page, PC} for the thread that owns `slot`
   reg [15:0]  ir;        // instruction being executed
   reg [1:0]   e_thr;     // its thread
   reg         e_valid;   // it belongs to a thread that was running when it was fetched
@@ -90,13 +98,14 @@ module cpu #(
   wire [3:0]  ext    = ir[11:8];                // sub-opcode of the families
   wire [7:0]  imm    = ir[7:0];
   wire [7:0]  pc_e   = pc_q[8*e +: 8];
+  wire        pg_e   = pg_q[e];
   wire [7:0]  a_e    = a_q[8*e +: 8];
   wire [7:0]  x_e    = x_q[8*e +: 8];
   wire        c_e    = c_q[e];
   wire [11:0] wait_e = wait_q[12*e +: 12];
   wire [1:0]  sp_e   = sp_q[2*e +: 2];
   wire [1:0]  sp_m1  = sp_e - 2'd1;
-  wire [7:0]  top_e  = stack_q[8*{e, sp_m1} +: 8];
+  wire [8:0]  top_e  = stack_q[9*{e, sp_m1} +: 9];
 
   // data memory address: direct or X-indexed (wraps within the thread's 16 bytes)
   wire [3:0]  m_idx  = ir[6] ? (x_e[3:0] + ir[3:0]) : ir[3:0];
@@ -127,15 +136,17 @@ module cpu #(
   // ---- Execute stage: what the instruction does (all combinational) ---------------------------
   // Defaults hold the current state, so the clocked block below can write everything back.
   reg [7:0]  npc;                  // next PC of the executing thread
+  reg        npg;                  // its next page
   reg [7:0]  a_n, x_n;
   reg        c_n;
   reg [7:0]  pins_n, od_n, pp_n;
   reg [11:0] wait_n;
   reg        halt_r, push_r, pop_r, mem_w, mb_wr, mb_rd;
-  reg [7:0]  stk_d;                // value pushed on the return stack
+  reg [8:0]  stk_d;                // value pushed on the return stack: {page, PC + 1}
 
   always @* begin
     npc    = pc_e + 8'd1;
+    npg    = pg_e;
     a_n    = a_e;
     x_n    = x_e;
     c_n    = c_e;
@@ -149,7 +160,7 @@ module cpu #(
     mem_w  = 1'b0;
     mb_wr  = 1'b0;
     mb_rd  = 1'b0;
-    stk_d  = pc_e + 8'd1;
+    stk_d  = {pg_e, pc_e + 8'd1};
     case (op)
       // JPIN: pin = ir[10:7], target = {ir[11], ir[6:0]}
       OP_JPIN1: if (pins_in[ir[10:7]] == 1'b1) npc = {ir[11], ir[6:0]};
@@ -220,6 +231,11 @@ module cpu #(
           4'd2: pins_n = a_e;                                // OUTA
           4'd3: od_n = ~a_e;                                 // ODRVA
           4'd4: pp_n = a_e & 8'hCF;                          // PPA (never the loader's pads 4, 5)
+          4'd5: begin                                        // JMPF p / CALLF p: page = p, PC = A
+            npg    = ir[0];
+            npc    = a_e;
+            push_r = ir[1];
+          end
           default: ;
         endcase
       end
@@ -237,11 +253,11 @@ module cpu #(
           end
           EXT_RET: begin
             pop_r = 1'b1;
-            npc   = top_e;
+            {npg, npc} = top_e;
           end
           EXT_RETL: begin
             pop_r = 1'b1;
-            npc   = top_e;
+            {npg, npc} = top_e;
             a_n   = imm;
           end
           // ODRV p v : v=0 pulls open-drain pin p low, v=1 releases it
@@ -283,10 +299,10 @@ module cpu #(
   //  - a SPAWN is starting it right now: the new address is bypassed in, or
   //  - the thread is the one executing this clock (it owns two slots two clocks apart): the PC
   //    it is about to write is bypassed in.
-  wire [7:0] pc_e_new = do_exec ? npc : pc_e;
-  wire [7:0] fa_next = (do_spawn && sp_t == ftn) ? imm :
+  wire [8:0] pc_e_new = do_exec ? {npg, npc} : {pg_e, pc_e};
+  wire [8:0] fa_next = (do_spawn && sp_t == ftn) ? {pg_e, imm} :   // a new thread starts in its spawner's page
                        (e_valid && e == ftn)     ? pc_e_new :
-                                                   pc_q[8*ftn +: 8];
+                                                   {pg_q[ftn], pc_q[8*ftn +: 8]};
 
   genvar g;
   generate
@@ -295,7 +311,7 @@ module cpu #(
           .clk  (clk),
           .rst_n(rst_n),
           .d    (fa_next),
-          .q    (rom_addr_rep[8*g+:8])
+          .q    (rom_addr_rep[9*g+:9])
       );
     end
   endgenerate
@@ -307,8 +323,9 @@ module cpu #(
       x_q      <= 32'd0;
       c_q      <= 4'd0;
       wait_q   <= 48'd0;
+      pg_q     <= 4'd0;
       sp_q     <= 8'd0;
-      stack_q  <= 128'd0;
+      stack_q  <= 144'd0;
       dmem_q   <= 512'd0;
       act_q    <= 4'b0001;          // only thread 0 runs after reset
       mb       <= 8'd0;
@@ -317,7 +334,7 @@ module cpu #(
       od_pull  <= 8'd0;
       od_pp    <= 8'd0;
       slot     <= 2'd0;
-      fa       <= 8'd0;
+      fa       <= 9'd0;
       ir       <= 16'd0;
       e_thr    <= 2'd0;
       e_valid  <= 1'b0;
@@ -335,6 +352,7 @@ module cpu #(
           wait_q[12*e +: 12] <= wait_e - 12'd1;
         end else begin
           pc_q[8*e +: 8]   <= npc;
+          pg_q[e]          <= npg;
           a_q[8*e +: 8]    <= a_n;
           x_q[8*e +: 8]    <= x_n;
           c_q[e]           <= c_n;
@@ -344,7 +362,7 @@ module cpu #(
           wait_q[12*e +: 12] <= wait_n;
           if (halt_r) act_q[e] <= 1'b0;
           if (push_r) begin
-            stack_q[8*{e, sp_e} +: 8] <= stk_d;
+            stack_q[9*{e, sp_e} +: 9] <= stk_d;
             sp_q[2*e +: 2]            <= sp_e + 2'd1;
           end
           if (pop_r) sp_q[2*e +: 2] <= sp_m1;
@@ -361,6 +379,7 @@ module cpu #(
       // over the executing thread's own updates when a thread spawns itself.
       if (do_spawn) begin
         pc_q[8*sp_t +: 8]  <= imm;
+        pg_q[sp_t]         <= pg_e;
         a_q[8*sp_t +: 8]   <= 8'd0;
         x_q[8*sp_t +: 8]   <= 8'd0;
         c_q[sp_t]          <= 1'b0;
@@ -373,7 +392,7 @@ module cpu #(
 
 `ifdef FORMAL
   assign f_pc = pc_q;  assign f_a = a_q;  assign f_x = x_q;  assign f_c = c_q;
-  assign f_act = act_q;  assign f_wait = wait_q;  assign f_sp = sp_q;  assign f_fa = fa;
+  assign f_act = act_q;  assign f_wait = wait_q;  assign f_sp = sp_q;  assign f_fa = fa;  assign f_pg = pg_q;
   assign f_stack = stack_q;  assign f_mem = dmem_q;  assign f_ir = ir;
   assign f_slot = slot;  assign f_ethr = e_thr;
   assign f_evalid = e_valid;  assign f_mb_full = mb_full;

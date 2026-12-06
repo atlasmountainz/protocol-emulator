@@ -44,7 +44,9 @@ def thread0_model(words):
 
 
 def set_state(m, pc, a, x, c, sp, stack, mem):
-    m.pc[0], m.a[0], m.x[0], m.c[0], m.sp[0] = pc, a, x, c, sp
+    """`pc` is the full address 256 * page + PC, as in the analyzer's abstract state."""
+    m.pg[0], m.pc[0] = divmod(pc, 256)
+    m.a[0], m.x[0], m.c[0], m.sp[0] = a, x, c, sp
     m.stack[0] = list(stack)
     m.mem[0] = list(mem)
     m.wait[0] = 0
@@ -113,7 +115,8 @@ def test_unknown_operands_only_blur_the_values():
         try:
             succ = timing.successors(st, w, 0, False)
         except timing.AnalysisError:
-            assert (w >> 12) == 0xF and ((w >> 8) & 0xF) == 0xD       # JMPA / CALLA with an unknown A
+            # JMPA / CALLA / JMPF / CALLF with an unknown A
+            assert ((w >> 12) == 0xF and ((w >> 8) & 0xF) == 0xD) or ((w >> 12) == 0xB and ((w >> 8) & 0xF) == 5)
             continue
         eff = succ[0][2]
         m_a, m_b = thread0_model([w]), thread0_model([w])
@@ -136,21 +139,21 @@ def test_abstract_step_covers_the_model():
     seen_ops = set()
     for trial in range(60000):
         w = rng.getrandbits(16) if trial % 2 else (rng.choice([0x6, 0x7, 0x9, 0xB, 0xC, 0xF, 0x4, 0xA, 0x3, 0xE]) << 12 | rng.getrandbits(12))
-        pc = rng.randrange(256)
+        pc = rng.randrange(512)                  # {page, PC}
         a, x, c = rng.randrange(256), rng.randrange(256), rng.randrange(2)
         sp = rng.randrange(4)
-        stack = [rng.randrange(256) for _ in range(4)]
+        stack = [rng.randrange(512) for _ in range(4)]
         mem = [rng.randrange(256) for _ in range(16)]
         pins = rng.getrandbits(16)
         mb_full = rng.randrange(2)
 
-        m = thread0_model([0] * 256)
+        m = thread0_model([0] * 512)
         m.rom[pc] = w
         set_state(m, pc, a, x, c, sp, stack, mem)
         m.mb_full, m.mb = mb_full, rng.randrange(256)
         pre = (pc, a, x, c, sp, tuple(stack), tuple(mem))
         m.execute(0, pins)
-        post = (m.pc[0], m.a[0], m.x[0], m.c[0], m.sp[0]) + tuple(m.stack[0]) + tuple(m.mem[0])
+        post = (256 * m.pg[0] + m.pc[0], m.a[0], m.x[0], m.c[0], m.sp[0]) + tuple(m.stack[0]) + tuple(m.mem[0])
         halted = not m.act[0]
         cost = 1 + m.wait[0]
 
@@ -160,7 +163,8 @@ def test_abstract_step_covers_the_model():
         try:
             succs = timing.successors(ab, w, 0, False)
         except timing.AnalysisError:
-            assert (w >> 12) == 0xF and ((w >> 8) & 0xF) == 0xD    # only a computed jump with unknown A refuses
+            # only a computed jump (JMPA / CALLA, JMPF / CALLF) with an unknown A refuses
+            assert ((w >> 12) == 0xF and ((w >> 8) & 0xF) == 0xD) or ((w >> 12) == 0xB and ((w >> 8) & 0xF) == 5)
             continue
         ok = False
         for ns, c2, eff in succs:
@@ -223,7 +227,7 @@ def run_with_writes(words, seed, clocks=6000):
 def test_observed_times_are_inside_the_analysed_ranges():
     analysed = checked = 0
     for seed in range(1, 120):
-        words = sanitize(gen_program(seed))
+        words = sanitize(gen_program(seed, pages=2 if seed % 2 else 1))
         start = timing.initial_state(0, 0, 0, 0, mem_known=True)
         start = start[:5] + ((0, 0, 0, 0),) + start[6:]          # the model resets the stack to zeros
         try:
@@ -363,7 +367,7 @@ def test_forget_is_sound_on_random_programs():
     observed times of real runs are still inside."""
     compared = 0
     for seed in range(1, 60):
-        words = sanitize(gen_program(seed))
+        words = sanitize(gen_program(seed, pages=2 if seed % 2 else 1))
         start = timing.initial_state(0, 0, 0, 0, mem_known=True)
         start = start[:5] + ((0, 0, 0, 0),) + start[6:]
         rng = random.Random(seed)

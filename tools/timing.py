@@ -69,7 +69,8 @@ class AnalysisError(Exception):
 
 # ---------------------------------------------------------------------------------------------
 # Abstract state: (pc, a, x, c, sp, stack(4), mem(16)); a / x / c / stack entries / mem bytes are an
-# int or None (unknown).
+# int or None (unknown). pc (and a return-stack entry) is the full 9-bit address {page, PC}: 256 * page
+# + PC. Every address field of an instruction names a word in the page the instruction is in.
 # ---------------------------------------------------------------------------------------------
 
 def initial_state(pc=0, a=0, x=0, c=0, mem_known=False):
@@ -103,7 +104,9 @@ def successors(st, w, thread, nonblocking):
     """
     pc, a, x, c, sp, stk, mem = st
     op, ext, imm = w >> 12, (w >> 8) & 0xF, w & 0xFF
-    pcn = (pc + 1) & 0xFF
+    page = pc & 0x100
+    pcn = page | ((pc + 1) & 0xFF)       # the PC wraps within its page
+    imm_a = page | imm                   # an address field: a word of this page
     eff = ()
     cost = 1
 
@@ -114,7 +117,7 @@ def successors(st, w, thread, nonblocking):
         return None if v is None else (v >> i) & 1
 
     if op in (0x0, 0x5):                                    # JPIN p v addr: the pin is free
-        tgt = (((w >> 11) & 1) << 7) | (w & 0x7F)
+        tgt = page | (((w >> 11) & 1) << 7) | (w & 0x7F)
         return [(nxt(npc=tgt), 1, ()), (nxt(), 1, ())]
     if op == 0x1:                                           # PIN p v
         return [(nxt(), 1, (("out", (w >> 8) & 7, w & 1),))]
@@ -124,11 +127,11 @@ def successors(st, w, thread, nonblocking):
         return [(nxt(), 1 + (w & 0xFFF), ())]
     if op == 0x4:                                           # JMP and the conditional branches
         if ext == 0:
-            return [(nxt(npc=imm), 1, ())]
+            return [(nxt(npc=imm_a), 1, ())]
         t = _cond(ext, a, x, c)
         out = []
         if t is None or t:
-            out.append((nxt(npc=imm), 1, ()))
+            out.append((nxt(npc=imm_a), 1, ()))
         if t is None or not t:
             out.append((nxt(), 1, ()))
         return out
@@ -209,9 +212,9 @@ def successors(st, w, thread, nonblocking):
         return [(nxt(), 1, ())]
     if op == 0xA:                                           # DJNZ
         if x is None:
-            return [(nxt(npc=imm), 1, ()), (nxt(), 1, ())]
+            return [(nxt(npc=imm_a), 1, ()), (nxt(), 1, ())]
         nx = (x - 1) & 0xFF
-        return [(nxt(npc=imm, x=nx), 1, ())] if x != 1 else [(nxt(x=nx), 1, ())]
+        return [(nxt(npc=imm_a, x=nx), 1, ())] if x != 1 else [(nxt(x=nx), 1, ())]
     if op == 0xB:                                           # IN INH OUTA ODRVA
         if ext in (0, 1):
             return [(nxt(a=None), 1, ())]
@@ -221,6 +224,15 @@ def successors(st, w, thread, nonblocking):
             return [(nxt(), 1, tuple(("od", p, bit(a, p)) for p in range(8)))]
         if ext == 4:                                        # PPA: push-pull mode of the pads
             return [(nxt(), 1, tuple(("pp", p, None if p in (4, 5) else bit(a, p)) for p in range(8)))]
+        if ext == 5:                                        # JMPF p / CALLF p: page p, PC = A
+            if a is None:
+                raise AnalysisError(f"address {pc}: far jump with an unknown A (cannot follow it)")
+            tgt = 256 * (w & 1) + a
+            if w & 2:
+                ns = list(stk)
+                ns[sp] = pcn
+                return [(nxt(npc=tgt, sp=(sp + 1) & 3, stk=tuple(ns)), 1, ())]
+            return [(nxt(npc=tgt), 1, ())]
         return [(nxt(), 1, ())]
     if op == 0xC:                                           # SHL
         if ext == 0:
@@ -231,7 +243,7 @@ def successors(st, w, thread, nonblocking):
     if op == 0xE:                                           # CALL
         ns = list(stk)
         ns[sp] = pcn
-        return [(nxt(npc=imm, sp=(sp + 1) & 3, stk=tuple(ns)), 1, ())]
+        return [(nxt(npc=imm_a, sp=(sp + 1) & 3, stk=tuple(ns)), 1, ())]
     # op == 0xF: extended family
     if ext == 0x0:
         return [(None, 1, ())]                              # HALT
@@ -254,7 +266,7 @@ def successors(st, w, thread, nonblocking):
                 else [(nxt(a=None), 1, ()), (nxt(npc=pc), 1, ())])
     if 0x8 <= ext <= 0xB:                                   # SPAWN t addr
         if ext - 0x8 == thread:                             # restart of the running thread
-            return [(nxt(npc=imm, a=0, x=0, c=0, sp=0), 1, ())]
+            return [(nxt(npc=imm_a, a=0, x=0, c=0, sp=0), 1, ())]
         return [(nxt(), 1, ())]
     if ext == 0xC:                                          # data memory
         off = w & 0xF
@@ -275,8 +287,8 @@ def successors(st, w, thread, nonblocking):
         if w & 1:
             ns = list(stk)
             ns[sp] = pcn
-            return [(nxt(npc=a, sp=(sp + 1) & 3, stk=tuple(ns)), 1, ())]
-        return [(nxt(npc=a), 1, ())]
+            return [(nxt(npc=page | a, sp=(sp + 1) & 3, stk=tuple(ns)), 1, ())]
+        return [(nxt(npc=page | a), 1, ())]
     return [(nxt(), 1, ())]                                 # 0xE, 0xF: NOP
 
 
@@ -290,7 +302,7 @@ class Graph:
     execution of the successor's."""
 
     def __init__(self, words, start_state, thread=0, nonblocking=False, max_nodes=MAX_NODES, forget=None):
-        rom = list(words) + [0xF000] * (256 - len(words))
+        rom = list(words) + [0xF000] * (512 - len(words))
         self.words = rom
         forget = forget or {}            # pc -> set of 'A' 'X' 'C' 'MEM' to make unknown on arrival
 
