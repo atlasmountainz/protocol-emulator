@@ -46,6 +46,29 @@ Other options that were tried: a 64-word memory (met 20 ns), a slower 25 to 30 n
 fetching both candidate next instructions in the same cycle (kept the 128 words but the layout tools did
 not finish within the CI time limit).
 
+## Why half the area is empty: a bigger program memory does not route
+
+The core is about half full, so the obvious use of the rest was more program memory. Every address field of the
+instruction set is 8 bits, so more than 256 words needs a second page: two new instructions (`JMPF` / `CALLF`, a
+spare wide sub-opcode) jump to the address in `A` in another page, the return stack keeps the page, `SPAWN` starts a
+thread in its spawner's page, and the loader takes page 1 after the schedule byte, so every existing image loads
+unchanged. That version was built and verified (the reference model, the assembler with `.page 1`, the timing
+analyzer, 100 + 100 random differential seeds with code in both pages, the pipeline proof, three CPU mutants caught,
+and a 380-word example running an SPI target in page 0 with an I2C target and a UART in page 1). It is kept on the
+branches `pmem512` and `pmem384`. Neither size made it through the layout:
+
+| Program memory | Utilization after synthesis | After placement and hold repair | Result |
+|---|---|---|---|
+| 256 words (this design) | 0.40 | about 50 % | passes: timing at 20 ns, DRC, LVS, precheck |
+| 384 words (page 1 of 128) | 0.61 | 66 %, then 75 % | global routing congested, detailed routing failed |
+| 512 words (two pages of 256) | 0.78 | 81 %, then 96 % | detailed placement checks failed (cells overlap) |
+
+Setup timing was met at 20 ns in both (no violations after placement): the limit is wiring, not logic or speed.
+A flip-flop memory read in one clock is a 16-bit-wide multiplexer from every word, and each extra 128 words added
+about a fifth of the core in cells and far more than that in wires. The dense way to fill the area is an IHP SRAM
+macro, but it answers one clock after the address, and the CPU's exact timing is built on a fetch that answers in
+the same clock: that is a redesign of the pipeline (and of every timing proof), so this design stays at 256 words.
+
 ## Earlier build, for reference
 
 Before the move to 8x4 and the 256-word memory, the same four-thread core built at 6x4 with a 128-word loadable

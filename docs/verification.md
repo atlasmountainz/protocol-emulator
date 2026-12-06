@@ -88,7 +88,11 @@ ports compiled in under `ifdef FORMAL`, so the chip's RTL is unchanged.
   spawns T); everything else the other threads can do is covered. Thread T's 16 bytes of data memory are
   part of the compared state, and the schedule is an arbitrary legal table shared by both copies. Result: proved for
   all four threads (base case and induction step both pass; the relation is preserved by every clock step, so
-  the induction depth is 2).
+  the induction depth is 2) on the CPU before the push-pull mode (`PPA`). **Not yet re-proved since `PPA` was
+  added:** with two copies of the CPU the proof did not finish in the time and memory available here (several hours)
+  or on a GitHub-hosted runner. `PPA` only adds an output register shared by all threads (like the pins it drives,
+  which the proof already treats as shared), and the random differential test (section 2) covers it; the proof can
+  be rerun with `DEPTH=2 formal/run.sh iso0` (to `iso3`) on a machine with more memory.
 - **The proofs can fail:** `formal/run.sh mutant` runs them against three deliberately broken CPUs: (1) a thread's
   shift result depends on the next thread's program counter, (2) a memory load reads the next thread's data memory
   (both against the isolation proof, all four threads), (3) the program-counter forwarding path is removed (against
