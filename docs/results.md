@@ -66,8 +66,10 @@ branches `pmem512` and `pmem384`. Neither size made it through the layout:
 Setup timing was met at 20 ns in both (no violations after placement): the limit is wiring, not logic or speed.
 A flip-flop memory read in one clock is a 16-bit-wide multiplexer from every word, and each extra 128 words added
 about a fifth of the core in cells and far more than that in wires. The dense way to fill the area is an IHP SRAM
-macro, but it answers one clock after the address, and the CPU's exact timing is built on a fetch that answers in
-the same clock: that is a redesign of the pipeline (and of every timing proof), so this design stays at 256 words.
+macro. It registers its address on the clock edge and gives the word during the next cycle, which is what the CPU
+already does with its registered fetch address (`fa`) and the instruction register (`ir`), so a macro fed with
+`fa_next` would keep every instruction's timing; the open questions are the macro's integration in the Tiny
+Tapeout flow (power grid, placement) and its access time at 20 ns.
 
 ## Earlier build, for reference
 
