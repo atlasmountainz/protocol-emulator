@@ -30,7 +30,8 @@ module isolation #(
     input wire        rst_n,
     input wire [15:0] pins_in
 );
-  // The program memory: 512 words (two pages), each an arbitrary value that never changes ($anyconst).
+  // The program memory as the CPU addresses it ({page, PC}: 512 addresses), each word an arbitrary value that
+  // never changes ($anyconst). The real memory (pmem.v: page 1 has 128 words, read twice) is one case of this.
   wire [8191:0] rom_flat;
   genvar gi;
   generate

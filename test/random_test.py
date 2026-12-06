@@ -26,7 +26,7 @@ from isa_model import Model, STATE_NAMES, DEFAULT_SCHEDULE, effective_schedule, 
 from loader import load_program, LOAD, STROBE, RAM_WORDS
 
 CYCLES = int(os.environ.get("RAND_CYCLES", "6000"))
-# LOAD_RAM=1: send both pages (512 words) over the pins into the program memory and run from there
+# LOAD_RAM=1: send both pages (384 words) over the pins into the program memory and run from there
 # Otherwise the program is in the simulation-only ROM.
 LOAD_RAM = os.environ.get("LOAD_RAM") == "1"
 # PROG_SCHED="0,1,0,2": the schedule to load in RAM mode (default: gen_schedule(PROG_SEED)).
@@ -42,7 +42,7 @@ async def test_random_program(dut):
     seed = int(os.environ["PROG_SEED"])
     rom = load_hex(os.environ["PROG_HEX"])
     if LOAD_RAM:
-        rom = rom + [0xF000] * (2 * RAM_WORDS - len(rom))
+        rom = rom + [0xF000] * (RAM_WORDS + 128 - len(rom))
     sched = None                               # the schedule that is loaded (RAM mode only)
     if LOAD_RAM:
         sched = (tuple(int(v) for v in PROG_SCHED.split(",")) if PROG_SCHED else gen_schedule(seed))

@@ -7,8 +7,8 @@ Syntax: one instruction per line, `;` starts a comment, `label:` defines a label
 Numbers are decimal or 0x-hex. See docs/isa.md for the instruction set (version 2: ALU, conditional
 branches, data memory, JMPA/CALLA/RETL, wide pin ops, JMPF/CALLF).
 
-Pages: the loadable program memory has two pages of 256 words. `.page 1` on a line of its own starts
-page 1 (address 256; the rest of page 0 is filled with HALT). Every address field is 8 bits and a
+Pages: the loadable program memory has page 0 (256 words) and page 1 (128 words). `.page 1` on a line of
+its own starts page 1 (address 256; the rest of page 0 is filled with HALT). Every address field is 8 bits and a
 thread runs inside its current page, so a jump, branch, DJNZ, CALL, JPIN or SPAWN must name a label in
 the page it is in (the assembler checks this). A label used as an 8-bit value (LDA, RETL, ...) gives
 its address within its page, for JMPA / CALLA / JMPF / CALLF. `JMPF` / `CALLF` take the page: a
@@ -18,7 +18,8 @@ import sys
 
 ROM_DEPTH = 256   # the ROM: one page, 8-bit program counter
 PAGE = 256        # words per page of the loadable program memory
-RAM_DEPTH = 512   # two pages
+PAGE1_WORDS = 128  # page 1 is smaller: PC 128..255 in page 1 read words 0..127 of page 1 again
+RAM_DEPTH = PAGE + PAGE1_WORDS   # 384
 HALT_WORD = 0xF000
 
 # mnemonic -> (opcode, operand names)
@@ -256,7 +257,8 @@ def assemble(text, depth=RAM_DEPTH):
             addr += 1
             page_set = False
     if addr > depth:
-        raise SystemExit(f"program too long: {addr} > {depth} words")
+        raise SystemExit(f"program too long: {addr} > {depth} words" +
+                         (f" (page 1 holds {PAGE1_WORDS} words)" if addr > PAGE else ""))
     words = [HALT_WORD] * addr
     for at, mn, a, ln in lines:
         words[at] = encode(mn, a, labels, ln, at)

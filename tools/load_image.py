@@ -4,12 +4,12 @@
 Usage: load_image.py [--sched A,B,C,D] OUT_PREFIX IN1.asm [IN2.asm ...]
 
 Assembles the sources like tools/asm.py (labels are global across files), checks that the
-program fits in the program memory (two pages of 256 words), pads each page it uses with HALT, and writes
+program fits in the program memory (page 0 of 256 words, page 1 of 128), pads each page it uses with HALT, and writes
   OUT_PREFIX.bin   512 bytes of page 0, in the order the chip expects them (low byte of each word first);
                    with --sched, or when the program has a page 1, a 513th byte follows: the thread
                    schedule (thread owning slot 0,1,2,3; the default 0,1,2,3 if --sched is not given);
-                   then, for a program with a page 1, its 512 bytes
-  OUT_PREFIX.hex   256 (or 512) lines of 16-bit hex words, for $readmemh and for inspection
+                   then, for a program with a page 1, its 256 bytes
+  OUT_PREFIX.hex   256 (or 384) lines of 16-bit hex words, for $readmemh and for inspection
 See docs/loading.md for how to send the bytes to the chip.
 """
 import sys
@@ -19,13 +19,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import asm  # noqa: E402
 
 PAGE_WORDS = 256
-RAM_WORDS = 2 * PAGE_WORDS
+PAGE1_WORDS = 128
+RAM_WORDS = PAGE_WORDS + PAGE1_WORDS
 HALT_WORD = 0xF000
 DEFAULT_SCHED = 0xE4      # 0,1,2,3
 
 
 def build_image(sources):
-    """The words of every page the program uses, each page padded with HALT (256 or 512 words)."""
+    """The words of every page the program uses, each page padded with HALT (256 or 384 words)."""
     text = "\n".join(Path(s).read_text() for s in sources)
     words, _ = asm.assemble(text)
     if len(words) > RAM_WORDS:

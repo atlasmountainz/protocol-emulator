@@ -43,7 +43,7 @@ async def boot(dut, timing, **master_args):
     await ClockCycles(dut.clk, 10)
     dut.rst_n.value = 1
     words = build_image([str(FIRMWARE)])
-    assert len(words) == 512                       # two pages
+    assert len(words) == 384                       # both pages: 256 + 128 words
     await load_program(dut, words)
     master = spi.SpiMaster(dut, **master_args)     # CS_N high, SCK idle
     dut.uio_in.value = 0b11                        # LOAD low (the program starts); SDA and SCL idle high

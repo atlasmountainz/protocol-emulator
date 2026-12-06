@@ -985,8 +985,8 @@ def test_jmpf_callf_ret_between_pages():
 
 
 def test_near_jumps_and_the_pc_stay_in_the_page():
-    # page 1 address 255 runs into address 0 of page 1, not page 0
-    src = "LDA 255\nJMPF 1\nHALT\n.page 1\nOUT 0x44\nHALT\n" + "NOP\n" * 253 + "OUT 0x55"
+    # the last word of page 1 (PC 127) runs into its first word (PC 128 reads word 0 of page 1), not page 0
+    src = "LDA 127\nJMPF 1\nHALT\n.page 1\nOUT 0x44\nHALT\n" + "NOP\n" * 125 + "OUT 0x55"
     m = run(src)
     assert [v for _, v in m.pin_log] == [0x55, 0x44]
     assert m.pg[0] == 1
@@ -1055,14 +1055,24 @@ def test_load_image_layout(tmp_path):
     two.write_text("LDA x\nJMPF x\n.page 1\nx: OUT 2\nHALT")
     w1 = load_image.build_image([one])
     w2 = load_image.build_image([two])
-    assert len(w1) == 256 and len(w2) == 512 and w2[256] == 0x2002
+    assert len(w1) == 256 and len(w2) == 384 and w2[256] == 0x2002
     import subprocess
-    for name, sched, size in (("one", None, 512), ("one", "0,1,0,2", 513), ("two", None, 1025), ("two", "0,1,0,1", 1025)):
+    for name, sched, size in (("one", None, 512), ("one", "0,1,0,2", 513), ("two", None, 769), ("two", "0,1,0,1", 769)):
         args = [sys.executable, str(ROOT / "tools" / "load_image.py")] + (["--sched", sched] if sched else []) + \
                [str(tmp_path / f"o_{name}"), str(tmp_path / f"{name}.asm")]
         subprocess.run(args, check=True, capture_output=True)
         data = (tmp_path / f"o_{name}.bin").read_bytes()
         assert len(data) == size, (name, sched, len(data))
-        if size == 1025:
+        if size == 769:
             assert data[512] == (0xE4 if sched is None else 0x44)    # the schedule byte sits between the pages
             assert data[513:515] == bytes([0x02, 0x20])              # page 1, word 0, low byte first
+
+
+def test_page_1_has_128_words():
+    with pytest.raises(SystemExit) as e:
+        asm.assemble(".page 1\n" + "NOP\n" * 129)
+    assert "page 1 holds 128" in str(e.value)
+    assert len(asm.assemble(".page 1\n" + "NOP\n" * 128)[0]) == 384
+    # PC 128..255 of page 1 read words 0..127 of page 1 again
+    m = run("LDA 0x81\nJMPF 1\nHALT\n.page 1\nOUT 0x10\nOUT 0x20\nHALT")
+    assert [v for _, v in m.pin_log] == [0x20] and (m.pg[0], m.pc[0]) == (1, 0x82)      # stopped at the HALT

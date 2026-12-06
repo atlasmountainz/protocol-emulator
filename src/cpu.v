@@ -7,7 +7,8 @@
  * PC, page, A, X, C, stall counter, 4-deep return stack and 16 bytes of private data memory. The pins,
  * the open-drain controls and a one-byte blocking channel are shared. See docs/isa.md.
  *
- * Pages: the program memory is 512 words, two pages of 256. Every address field of the instruction set
+ * Pages: the program memory is 384 words: page 0 of 256 and page 1 of 128 (in page 1, PC 128..255 read the
+ * same words as PC 0..127; see pmem.v). Every address field of the instruction set
  * is 8 bits, so a thread runs inside its current page (PC wraps within it); JMPF / CALLF change the
  * page (to the address in A), the return stack keeps the page with the address, and SPAWN starts a
  * thread in the page of the thread that spawns it. Programs of up to 256 words never leave page 0.

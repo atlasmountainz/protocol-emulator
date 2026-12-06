@@ -147,7 +147,7 @@ def test_abstract_step_covers_the_model():
         pins = rng.getrandbits(16)
         mb_full = rng.randrange(2)
 
-        m = thread0_model([0] * 512)
+        m = thread0_model([0] * 384)
         m.rom[pc] = w
         set_state(m, pc, a, x, c, sp, stack, mem)
         m.mb_full, m.mb = mb_full, rng.randrange(256)

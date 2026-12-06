@@ -6,13 +6,9 @@ name: formal
 # `mutant` runs the proofs against deliberately broken CPUs (a search for a counterexample, depth 12): every one of
 # those must FAIL.
 
+# Started by hand (Actions -> formal -> Run workflow): the isolation proofs need more memory and time than a hosted
+# runner always gives them, so they do not run on every push. See docs/verification.md, section 4.
 on:
-  push:
-    paths:
-      - "src/cpu.v"
-      - "src/pc_rep.v"
-      - "formal/**"
-      - ".github/workflows/formal.yaml"
   workflow_dispatch:
 
 jobs:

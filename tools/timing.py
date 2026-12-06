@@ -302,7 +302,8 @@ class Graph:
     execution of the successor's."""
 
     def __init__(self, words, start_state, thread=0, nonblocking=False, max_nodes=MAX_NODES, forget=None):
-        rom = list(words) + [0xF000] * (512 - len(words))
+        rom = list(words) + [0xF000] * (384 - len(words))
+        rom += rom[256:384]                 # page 1 has 128 words: PC 128..255 in page 1 read them again
         self.words = rom
         forget = forget or {}            # pc -> set of 'A' 'X' 'C' 'MEM' to make unknown on arrival
 

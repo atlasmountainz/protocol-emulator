@@ -44,13 +44,15 @@ class Model:
     """
 
     def __init__(self, rom, sched=DEFAULT_SCHEDULE, pages=2):
-        """`rom`: the program memory, page 0 then page 1 (up to 512 words; the rest reads as HALT).
-        pages=1 models the built-in ROM, which has one page: page 1 reads the same words as page 0."""
+        """`rom`: the program memory, page 0 (256 words) then page 1 (128 words; up to 384 in all; the rest
+        reads as HALT). In page 1, PC 128..255 read words 0..127 of page 1 again (pmem.v).
+        pages=1 models the built-in ROM, which has one page: page 1 reads the same words as page 0.
+        self.rom is indexed with the full address 256 * page + PC (512 entries, the mirrors included)."""
         assert valid_schedule(sched), f"illegal schedule {sched}: use effective_schedule()"
-        assert len(rom) <= 256 * pages
-        self.rom = rom + [HALT_WORD] * (256 * pages - len(rom))
-        if pages == 1:
-            self.rom += self.rom
+        size = 256 if pages == 1 else 384
+        assert len(rom) <= size
+        self.rom = rom + [HALT_WORD] * (size - len(rom))
+        self.rom += self.rom if pages == 1 else self.rom[256:384]
         self.sched = tuple(sched)
         self.cov = {}
         self.reset()
@@ -563,8 +565,8 @@ def gen_program(seed, pages=1):
     while len(lines) < n + 3:
         cur[0] = len(lines)
         lines.append(gens[r.choices(names, weights)[0]]())
-    if pages == 2:                             # page 1: more random code (its addresses are 0..255 again)
-        n = r.randint(40, 256)
+    if pages == 2:                             # page 1: more random code (its addresses start at 0 again)
+        n = r.randint(40, 128)                 # page 1 holds 128 words
         first = len(lines) + 1
         lines.append(".page 1")
         lines += ["NOP", "LDA 4", "JMPF 1", "NOP", f"SPAWN {r.randrange(1, 4)} {r.randrange(8, 40)}", "RET",
@@ -611,5 +613,5 @@ def gen_schedule(seed):
 
 
 def write_hex(words, path):
-    rom = words + [HALT_WORD] * ((256 if len(words) <= 256 else 512) - len(words))
+    rom = words + [HALT_WORD] * ((256 if len(words) <= 256 else 384) - len(words))
     Path(path).write_text("\n".join(f"{w:04X}" for w in rom) + "\n")

@@ -6,7 +6,7 @@
 `default_nettype none
 
 // Programmable protocol emulator: a tiny cycle-exact CPU running firmware from ROM, or from a
-// 512-word program memory (two pages of 256) that the host loads over the pins after fabrication.
+// 384-word program memory (page 0 of 256 words, page 1 of 128) that the host loads over the pins after fabrication.
 //   Input pins  0-7  = ui_in[7:0]
 //   Input pins  8-15 = uio_in[7:0]
 //   Output pins 0-7  = uo_out[7:0]          (push-pull)
@@ -15,7 +15,7 @@
 //
 // Loading a program (see docs/loading.md): raise uio[5] (LOAD), then for every byte put it on
 // ui[7:0] and pulse uio[4] (STROBE) high and low, low byte of each 16-bit word first: 512 bytes of
-// page 0, then (optionally) the schedule byte, then (optionally) 512 bytes of page 1. Lower LOAD
+// page 0, then (optionally) the schedule byte, then (optionally) 256 bytes of page 1. Lower LOAD
 // when done and the CPU starts at address 0 of the loaded program. While LOAD is high the CPU is
 // held in reset. Without LOAD after reset the CPU runs the built-in ROM firmware.
 module tt_um_atlasmountainz_protocol_emulator (
@@ -55,13 +55,14 @@ module tt_um_atlasmountainz_protocol_emulator (
 
   reg        strobe_d;
   reg  [9:0] ld_ptr;                // byte index in the page: bit 0 selects low/high byte; 512 = the
-                                    // schedule byte (page 0) or the end of the load (page 1)
+                                    // schedule byte (page 0), 256 = the end of the load (page 1)
   reg        ld_pg;                 // page being loaded: 1 after the schedule byte
   reg  [7:0] ld_lo;
   reg        use_ram;               // set once LOAD has been seen since reset
 
   wire wr_pulse = load_en & strobe & ~strobe_d;   // one pulse per STROBE rising edge
-  wire ram_we   = wr_pulse & ld_ptr[0] & ~ld_ptr[9];
+  wire ld_end   = ld_pg ? ld_ptr[8] : ld_ptr[9];   // past the page: 512 bytes of page 0, 256 of page 1
+  wire ram_we   = wr_pulse & ld_ptr[0] & ~ld_end;
   wire sched_wr = wr_pulse & ~ld_pg & (ld_ptr == 10'd512);
 
   always @(posedge clk) begin
@@ -80,7 +81,7 @@ module tt_um_atlasmountainz_protocol_emulator (
       end else if (sched_wr) begin   // the schedule byte: page 1 follows
         ld_ptr <= 10'd0;
         ld_pg  <= 1'b1;
-      end else if (wr_pulse && !ld_ptr[9]) begin   // bytes after the end of page 1 are ignored
+      end else if (wr_pulse && !ld_end) begin   // bytes after the end of page 1 are ignored
         ld_ptr <= ld_ptr + 10'd1;
         if (!ld_ptr[0]) ld_lo <= ld_byte;
       end

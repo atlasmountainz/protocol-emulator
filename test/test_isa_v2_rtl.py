@@ -863,7 +863,7 @@ PAGES_SRC = """
     wrap_start:
           LDA back
           JMPF back
-""" + "NOP\n" * 240 + """
+""" + "NOP\n" * 112 + """
     wrap_end:
           PIN 3 1
 """
@@ -871,7 +871,7 @@ PAGES_SRC = """
 
 def pages_words():
     words, labels = asm.assemble(PAGES_SRC)
-    assert labels["wrap_end"] == 511, labels["wrap_end"]       # the last word of page 1: the PC then wraps
+    assert labels["wrap_end"] == 383, labels["wrap_end"]       # the last word of page 1: the PC then wraps
     return words
 
 
