@@ -50,6 +50,9 @@ REQUIRED += ["ADD", "ADD_c0", "ADD_c1", "SUB", "SUB_b0", "SUB_b1", "AND", "OR", 
              "BR_undefined", "ACC_undefined", "XIMM_undefined", "WIDE_undefined", "EXT_undefined"]
 
 
+RAM_ONLY = ["FAR_to0_from1", "FAR_to1_from1", "RET_far", "SPAWN_page1"]
+
+
 def main():
     args = [a for a in sys.argv[1:] if a != "--ram"]
     ram = "--ram" in sys.argv[1:]
@@ -89,9 +92,11 @@ def main():
             for k, v in json.loads(cov.read_text()).items():
                 total[k] = total.get(k, 0) + v
 
-    missing = [k for k in REQUIRED if total.get(k, 0) == 0]
+    # In ROM mode page 1 is page 0 again (the ROM has one page), so the page-1-only counters are RAM-mode ones
+    required = [k for k in REQUIRED if ram or k not in RAM_ONLY]
+    missing = [k for k in required if total.get(k, 0) == 0]
     print("\nCoverage (times executed across all seeds):")
-    for k in REQUIRED:
+    for k in required:
         print(f"  {k:14s} {total.get(k, 0)}")
     print(f"\n{n - len(failed)}/{n} seeds matched the model")
     if missing:

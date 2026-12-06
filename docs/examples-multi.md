@@ -39,6 +39,32 @@ the other protocols.
 - `firmware/timing/multi_ws2812.timing` and `multi_uart.timing` prove the LED and UART bit timing again in this
   image: exactly 1.28 µs per LED bit and 8.64 µs per UART bit, on every path.
 
+## Bigger than one page: `big.asm`
+
+`firmware/examples/big.asm` (379 words) does the same with an image that does not fit in 256 words. The SPI target
+(`spi_target.asm`, 252 words, threads 0 and 1) fills page 0 by itself, so the I2C target (thread 2) and the UART
+status line (thread 3, now on `uo[1]`, since `uo[0]` is MISO) go in page 1:
+
+| Threads | Page | Protocol | Pins |
+|---|---|---|---|
+| 0 and 1 | 0 | SPI target, modes 0 and 3, up to 1.3 MHz (`spi_target.asm`, unchanged) | `ui[0]` SCK, `ui[1]` MOSI, `ui[2]` CS_N, `uo[0]` MISO |
+| 2 | 1 | I2C target at 0x2A with 16 read/write registers (the same code as above) | `uio[0]` SDA, `uio[1]` SCL |
+| 3 | 1 | UART status line, 115200 baud 8N1 | `uo[1]` TX |
+
+```
+python3 tools/load_image.py build/big firmware/examples/big.asm      # 1025 bytes: page 0, schedule byte, page 1
+cd test && make COCOTB_TEST_MODULES=test_big
+python3 tools/timing.py firmware/timing/big_uart.timing
+```
+
+Four lines join the pages (`docs/isa.md`, "Pages"): thread 0 starts in page 0, `LDA big_p1` / `JMPF big_p1` takes
+it to page 1, where it `SPAWN`s threads 2 and 3 (a thread starts in its spawner's page), and `LDA start` /
+`JMPF start` takes it back to the SPI target. Nothing inside the three programs changed: every jump in them stays in
+its own page, which the assembler checks. `test/test_big.py` runs all three through the pins at the same time:
+every SPI command and 40 random frames (every MISO bit against the reference model of `test_spi_target.py`), random
+I2C traffic at 400 kHz and all 16 registers at 100 kHz, and every UART frame on the 432-clock grid.
+`big_uart.timing` proves the UART's bit timing again for the copy in page 1.
+
 ## Limits
 
 - Switching to a different set of protocols means loading a new image: the loader holds the CPU in reset while it

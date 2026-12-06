@@ -32,6 +32,10 @@ instruction (`at LABEL+N`), or an alternative of several (`a | b`). A check comp
 An unknown value never makes a result unsound: a write whose value is unknown counts as "may" for minimums and
 is ignored for maximums, so the range always contains what the machine can really do.
 
+Pages (`docs/isa.md`) are followed like the CPU follows them: the analyzer's program counter is the full address
+{page, `PC`}, every address field of an instruction names a word in its own page, `JMPF` / `CALLF` change page, and
+the return stack keeps the page. `firmware/timing/big_uart.timing` proves the UART of `big.asm`, which runs in page 1.
+
 A program that computes with data that its timing does not depend on (a CRC register, a byte being assembled) would
 make the tool follow every value of that data. `forget A X C mem at LABEL` tells it to treat the listed registers or
 the data memory as unknown whenever the thread reaches that instruction. Unknown covers every value, so this can only
@@ -72,6 +76,7 @@ the minimum equals the maximum.
 | CAN receiver at 500 kbit/s (`docs/examples-swd-can.md`), schedule `0,1,0,1` | the window of 13 polls re-aligns on every edge and the ACK is one bit long in the ACK slot, for every bit sequence and CRC value | next window exactly 44 turns after the poll that saw an edge, exactly 50 turns per bit without one; ACK exactly 2 µs, starting exactly 99 turns (149 with a stuff bit after the CRC) after the poll that saw the last CRC bit begin; thread 1 at most 42 turns per message |
 | Low-speed USB host (`docs/usb-low-speed.md`), schedule `0,1,0,1` | every bit cell's level is written at an exact time on every path, the EOP, the release of the lines, the handshake samples; the encoder thread keeps ahead | groups of three cells exactly 2 µs, cells 17 / 17 / 16 turns, SE0 exactly 1.32 µs, J exactly 17 turns, samples 16 or 17 turns apart; a 7-bit group made in at most 4.52 µs (used in 4.67 µs) |
 | Three protocols at once (`docs/examples-multi.md`) | the LED and UART threads keep their stand-alone timing in the shared image | WS2812 bit exactly 1.28 µs, UART bit exactly 8.64 µs |
+| Two-page image (`big.asm`, `docs/examples-multi.md`) | the UART thread, running in page 1, keeps its timing | UART bit exactly 8.64 µs |
 | 5 MHz SPI master (fast schedule) | the claims in the file header | SCK period 200 ns (5 turns of 40 ns), high 80 ns, low 120 ns, MOSI setup 40 ns, CS_N 3 turns before the first and after the last SCK edge |
 
 ## What it found
@@ -98,12 +103,12 @@ An unsound analyzer is worse than none, so it is tested against the reference mo
    instruction writes (and the values) are exactly the pins the model writes. Writes that do not change a pin are
    detected with two model copies whose output registers start as complements. With `A` and `C` unknown the same
    pins are written, with a known or an unknown value, never a wrong one.
-2. **Abstract step against model step.** 60,000 random instructions in random states, each state blurred into
+2. **Abstract step against model step.** 60,000 random instructions in random states (in either page), each state blurred into
    "unknown" in random places: the model's next state, the cost in turns and the pin writes are always among those
    the abstract step allows.
-3. **Random programs.** Random programs (119 seeds, 103 of them small enough to analyse) run on the model with
-   random inputs; every interval between two pin writes that happens lies inside the range the analyzer computed
-   for that pair of events (17,812 observed intervals compared).
+3. **Random programs.** Random programs (119 seeds, half of them with random code in page 1, 93 of them small enough
+   to analyse) run on the model with random inputs; every interval between two pin writes that happens lies inside
+   the range the analyzer computed for that pair of events (19,275 observed intervals compared).
 4. **Can it fail?** Eight deliberately injected bugs in the analyzer itself (the cost of `WAIT`, `DJNZ`, `ADC`'s
    carry, a branch target, the return stack, an event, a pin level, an input branch) are all caught. The shipped
    specs pass, and broken firmware (one `WAIT` too short, a data-dependent extra instruction, the I2C hold fix

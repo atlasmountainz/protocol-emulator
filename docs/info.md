@@ -46,13 +46,14 @@ Same silicon, four protocols, chosen by firmware. The original fixed-logic UART
 
 ## Loading your own firmware
 
-The ROM firmware above is only the default. The chip also has a 256-word program memory that the host
-fills over the pins, so a new protocol is a new program, not a new chip. Raise `uio[5]` (LOAD), put each
-byte on `ui[7:0]` and pulse `uio[4]` (STROBE), low byte of each 16-bit word first, 512 bytes in all, then
-lower LOAD and the CPU starts the new program at address 0. A reset without LOAD brings back the ROM
+The ROM firmware above is only the default. The chip also has a 512-word program memory (two pages of 256,
+`JMPF` / `CALLF` switch between them) that the host fills over the pins, so a new protocol is a new program, not a new chip. Raise `uio[5]` (LOAD), put each
+byte on `ui[7:0]` and pulse `uio[4]` (STROBE), low byte of each 16-bit word first, 512 bytes for page 0 (then,
+for a bigger program, a schedule byte and 512 bytes for page 1), then lower LOAD and the CPU starts the new
+program at address 0. A reset without LOAD brings back the ROM
 firmware. Details and timing are in `docs/loading.md`; `tools/load_image.py` builds the image from
 assembly source. Ready-made programs for I2C and SPI targets, 1-Wire, JTAG, SWD, a CAN receiver, a low-speed USB host and receiver,
-WS2812, PS/2, MIDI, and three protocols at once are listed in `docs/examples.md`. The `uio` pads are open drain after
+WS2812, PS/2, MIDI, and three protocols at once (from one page and from both) are listed in `docs/examples.md`. The `uio` pads are open drain after
 reset; a program can switch them to push-pull with `PPA` (never the loader's `uio[5:4]`) to drive both levels.
 
 ## How to test

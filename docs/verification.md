@@ -34,9 +34,10 @@ the timing windows:
 | `test_spi_master_fast.py` | 13 | SPI master at 5 MHz (schedule `0,1,0,2`) and 8.33 MHz (`0,1,0,1`): SCK period and duty from edge timestamps, MOSI setup and hold, CS_N timing, MISO sampling window; 17 firmware mutants |
 | `test_usb_ls_rx_rtl.py` | 3 | the low-speed USB receiver (`docs/usb-low-speed.md`) on pins only: known packets, ±1.5 % bit rate with jitter and skew, wrong CRCs / PID / stuffing violation and recovery; the same scenarios run on the instruction-set model in `test_usb_ls_rx_model.py` (pure Python, 25 tests) against the bus model `test/usb_ls.py` (`test_usb_ls_model.py`, 55 tests, published CRC check values) |
 | `test_usb_ls_host_rtl.py` | 2 | the low-speed USB host (`docs/usb-low-speed.md`) on pins only, against the device model of `usb_host_bus.py`: bus reset, keep-alives, SETUP + DATA0 decoded with the reference model, every transition against the bit grid, EOPs, the release of the lines, no contention, the handshake shown on `uo` (ACK at -1.5 %, NAK at +1.5 % after a request that needs bit stuffing). On the instruction-set model: `test_usb_ls_host_model.py` (35 tests, 8 firmware mutants), pure Python |
+| `test_big.py` | 2 | three protocols at the same time from a two-page image (`big.asm`, 379 words, `docs/examples-multi.md`): an SPI target in page 0 (every command and 40 random frames, every MISO bit against the reference model of `test_spi_target.py`, modes 0 and 3), the I2C target with 16 registers and the UART status line in page 1, all through the pins at once |
 | `test_multi.py` | 2 | three protocols at the same time from one image (`docs/examples-multi.md`): random I2C register traffic at 400 kHz and all 16 registers at 100 kHz on thread 2, while threads 0 and 1 drive a WS2812 strip and thread 3 sends UART lines; the LED waveform must be exactly the stand-alone program's, to the clock, and every UART frame on the 432-clock grid |
 | `test_swd_can_rtl.py` | 4 | the SWD host and the CAN receiver (`docs/examples-swd-can.md`) on pins only: the SWD power-up sequence against a debug-port model with WAIT answers and a wrong parity bit, nobody there, FAULT; CAN frames at 1 % off with jitter received and acknowledged in the ACK slot, a wrong CRC and an error flag not acknowledged, listen-only. The same and many more scenarios run on the instruction-set model in `test_swd_model.py` (34 tests, 8 firmware mutants) and `test_can_model.py` (42 tests, 10 firmware mutants), pure Python |
-| `test_isa_v2_rtl.py` | 19 | the ISA v2 instructions on the real chip: ALU with carry and borrow corner values, every branch condition taken and not taken, data memory (direct, X-indexed, wraparound, per thread), `JMPA` / `CALLA` / `RETL` lookup tables, wide pin access, the push-pull mode of the `uio` pads (`PPA`: driven high and low, the loader's pads never), undefined sub-opcodes as `NOP`, every kind of thread schedule (default, `0,1,0,2`, `0,1,0,1`, ... , an illegal one, none sent) |
+| `test_isa_v2_rtl.py` | 21 | the ISA v2 instructions on the real chip: ALU with carry and borrow corner values, every branch condition taken and not taken, data memory (direct, X-indexed, wraparound, per thread), `JMPA` / `CALLA` / `RETL` lookup tables, wide pin access, the push-pull mode of the `uio` pads (`PPA`: driven high and low, the loader's pads never), undefined sub-opcodes as `NOP`, every kind of thread schedule (default, `0,1,0,2`, `0,1,0,1`, ... , an illegal one, none sent); a two-page program (`CALLF` there and `RET` back, `JMPF` both ways, `CALLA` / `RETL` / `JMPA` in page 1, `SPAWN` from page 1, the `PC` wrapping within page 1) clock for clock against the model with four schedules, and the loader taking page 1 after the schedule byte |
 
 ## 2. Random programs against an independent model
 
@@ -49,12 +50,15 @@ instruction or branch outcome was never exercised across the seeds.
 The model and the generator cover instruction set version 2 (about one program in five is version 1 only) and, in
 the loaded-program runs, a random thread schedule: mostly legal ones including the fast ones, and about one in
 eight deliberately illegal, where the chip must fall back to the default. The comparison includes all 64 bytes
-of data memory. 120 coverage counters (every instruction, both outcomes of every branch, carry and borrow set and
+of data memory. 129 coverage counters (every instruction, both outcomes of every branch, carry and borrow set and
 clear, memory wraparound, ...) must all be hit across the seeds, otherwise the run fails.
 
 Latest runs on the final design: 100 of 100 seeds match with the program in the ROM, and 100 of 100 match with
-each program loaded into the program memory over the pins with its own schedule. A random program is at most 256
-instructions. The model itself has 478 pure-Python tests with hand-derived expected values; 17 deliberate
+each program loaded into the program memory over the pins with its own schedule. In the loaded runs every random
+program has random code in page 1 too (up to 512 words) and a fixed header that sends thread 0 there and back, so
+`JMPF` / `CALLF` in both directions, returns across pages and `SPAWN` from page 1 are all required counters; in the
+ROM (one page, where page 1 is page 0 again) the program is at most 256 words. The model itself has 496 pure-Python
+tests with hand-derived expected values; 17 deliberate
 mutations of the model (borrow polarity, rotate carry, memory wraparound, fetch slot, memory sharing, ...) were
 each caught.
 
@@ -78,8 +82,9 @@ ports compiled in under `ifdef FORMAL`, so the chip's RTL is unchanged.
   a reset allowed at any moment and for **every legal thread schedule** (the schedule table is an arbitrary
   constant, so the proof covers the default schedule and all the faster ones, including the program-counter
   forwarding path that a thread owning two slots needs): the instruction being executed belongs to the thread that the schedule fetched in the
-  previous clock; the fetch address is always that thread's program counter; the instruction register holds the
-  word at that program counter; the slot counter advances by exactly one every clock.
+  previous clock; the fetch address is always that thread's page and program counter; the instruction register holds the
+  word at that page and program counter (the program memory is 512 arbitrary words); the slot counter advances by
+  exactly one every clock. Result with the two-page memory: base case and induction both pass.
 - **Thread isolation** (`formal/isolation.v`), for each of the four threads: two copies of the CPU receive the
   same pins and have the same program memory, and thread T starts in the same state in both, but the other
   three threads start in arbitrary, different states. The proof is that thread T then stays identical in both
@@ -107,7 +112,7 @@ in `docs/timing-analysis.md`. The analyzer is itself checked in six ways:
 
 | Module | Tests | Covers |
 |---|---|---|
-| `test/test_timing.py` (pure Python, about 20 s) | 33 | every one of the 65,536 instruction words: the pins written equal the model's; 60,000 random abstract steps against the model's step; 119 random programs (103 analysable) with 17,812 observed intervals inside the analysed ranges; the shipped specs hold; broken firmware (a short `WAIT`, a data-dependent extra instruction, the I2C hold delay removed) fails them; 8 deliberate bugs in the analyzer were each caught; hand-computed programs; the `forget` directive only ever widens a range (random programs); `src/rom.v` equals the assembled firmware (162 words) and the ROM specs analyse that program |
+| `test/test_timing.py` (pure Python, about 20 s) | 38 | every one of the 65,536 instruction words: the pins written equal the model's; 60,000 random abstract steps against the model's step, in both pages; 119 random programs (half of them with random code in page 1; 93 analysable) with 19,275 observed intervals inside the analysed ranges; the shipped specs hold; broken firmware (a short `WAIT`, a data-dependent extra instruction, the I2C hold delay removed) fails them; 8 deliberate bugs in the analyzer were each caught; hand-computed programs; the `forget` directive only ever widens a range (random programs); `src/rom.v` equals the assembled firmware (162 words) and the ROM specs analyse that program |
 | `test/test_timing_rtl.py` (RTL only: `make COCOTB_TEST_MODULES=test_timing_rtl`) | 14 | the real RTL runs each firmware against a hostile I2C slave, a 1-Wire device, random USB and CAN traffic, an SWD debug-port model, a USB device model and random data while every executed instruction is traced; all 9,607 intervals between the specs' events lie inside the analysed ranges and sets, and both ends of every bounded range but one are reached (`docs/timing-analysis.md`); a deliberately wrong cost model is caught |
 
 It found one real defect: the ROM I2C master could change SDA 160 ns after SCL fell. Four `WAIT 1` were added
@@ -117,10 +122,10 @@ It found one real defect: the ROM I2C master could change SDA 160 ns after SCL f
 
 Every push runs the Tiny Tapeout flow: synthesis, place and route at a 20 ns clock, timing in three corners,
 antenna, LVS and DRC, the precheck, and the cocotb suites `test.py` (17 tests of the ROM firmware),
-`test_isa_v2_rtl.py` (18 tests of the version-2 instructions and the thread schedules) and `test_spi_master_fast.py`
+`test_isa_v2_rtl.py` (21 tests of the version-2 instructions, the thread schedules and the pages) and `test_spi_master_fast.py`
 (13 tests of the 5 MHz SPI master), `test_usb_ls_rx_rtl.py` (3 tests of the USB receiver), `test_swd_can_rtl.py`
-(4 tests of the SWD host and the CAN receiver) and `test_multi.py` (2 tests of three protocols at once) on the
-gate-level netlist.
+(4 tests of the SWD host and the CAN receiver), `test_multi.py` and `test_big.py` (2 tests each of three protocols
+at once, from one page and from two) and `test_usb_ls_host_rtl.py` (2 tests of the USB host) on the gate-level netlist.
 A separate job runs the pure-Python tests (`python -m pytest test`, which includes the instruction-set model, the timing analyzer and the USB,
 SWD and CAN programs on the model) and the RTL timing cross-check (`test_timing_rtl.py`); that module reads internal signals of the
 CPU, so it is not part of the gate-level run.

@@ -38,8 +38,9 @@ on exact clock cycles while another thread, at the same time, is receiving, or c
 
 ## State
 
-Per thread: `PC` (8 bit), `A` (8-bit accumulator), `X` (8-bit index / counter), `C` (carry or borrow flag), a
-stall counter for `WAIT`, a **4-entry circular return stack** and **16 bytes of private data memory**.
+Per thread: `PC` (8 bit), a **page** (1 bit, below), `A` (8-bit accumulator), `X` (8-bit index / counter), `C` (carry
+or borrow flag), a stall counter for `WAIT`, a **4-entry circular return stack** (each entry is a page and a `PC`) and
+**16 bytes of private data memory**.
 Abandoning a call with a `JMP` instead of `RET` is safe. The data memory is cleared by reset (and so by every
 program load) and is not touched by `SPAWN` or `HALT`; no other thread can read or write it.
 
@@ -62,7 +63,7 @@ At reset only thread 0 runs, at address 0. The other three are stopped until a t
 
 | Instruction | Effect |
 |---|---|
-| `SPAWN t addr` | Start thread `t` (0..3) at `addr` with `A = X = C = 0`, an empty return stack and no pending `WAIT`. If `t` is already running and is not the executing thread, the instruction does nothing. `SPAWN` of the executing thread's own number restarts it at `addr`. A stopped thread (after `HALT`) can be started again. The data memory is kept. |
+| `SPAWN t addr` | Start thread `t` (0..3) at `addr`, **in the page of the thread that executes the `SPAWN`**, with `A = X = C = 0`, an empty return stack and no pending `WAIT`. If `t` is already running and is not the executing thread, the instruction does nothing. `SPAWN` of the executing thread's own number restarts it at `addr`. A stopped thread (after `HALT`) can be started again. The data memory is kept. |
 | `HALT` | Stop **this** thread until another thread spawns it again (or reset). |
 | `SEND` | `channel = A`. If the channel already holds a byte, the thread waits (retrying every turn) until it is empty. |
 | `RECV` | `A = channel`, and the channel becomes empty. If it is empty, the thread waits until a byte arrives. |
@@ -71,10 +72,34 @@ A blocked thread simply stays on its `SEND` or `RECV`; the other threads are una
 channel holds one byte, so when a sender and a receiver run at different speeds the faster one waits.
 Programs that rely on that (see `firmware/echo.asm`) get synchronisation for free.
 
-## Instructions
+## Pages
 
-16-bit instructions, 8-bit program counter (256 words). The ROM has 256 words and so has the loadable
-program memory (see `docs/loading.md`). Unused ROM addresses read as `HALT`.
+16-bit instructions, 8-bit program counter. The loadable program memory has **512 words in two pages of 256**
+(`docs/loading.md`); the ROM has one page of 256. Unused ROM addresses read as `HALT`.
+
+Every address field in the instruction set is 8 bits, so every jump, branch, `DJNZ`, `CALL`, `JPIN`, `SPAWN`, `JMPA`
+and `CALLA` goes to a word **in the page the thread is in**, and the `PC` wraps from 255 to 0 within its page. Each
+thread has its own page bit; the fetch address is `256 * page + PC`. Only three things change a thread's page:
+
+| Instruction | Encoding | Effect |
+|---|---|---|
+| `JMPF p` | `1011 0101 ---- --0p` | `page = p`, `PC = A` (a jump to another page; the target address is in `A`) |
+| `CALLF p` | `1011 0101 ---- --1p` | push {page, `PC+1`} on the return stack, then `page = p`, `PC = A` |
+| `RET`, `RETL` | | return to the page **and** `PC` that were pushed (so a page-1 routine can be called from page 0) |
+
+`SPAWN` starts a thread in its spawner's page, and at reset every thread is in page 0, so **a program of up to 256
+words never leaves page 0 and runs exactly as it always did**. A program that does not fit puts code in page 1 and
+reaches it with `LDA label` + `JMPF label` (or `CALLF label`); a thread started from page 1 runs in page 1. Both take
+one turn, like every other jump. In the assembler, `.page 1` starts page 1, a label used as an 8-bit value gives
+its address within its page, and a jump to a label in the other page is an error (it would land at the same address
+in the wrong page). In the ROM (one page) page 1 reads the same words as page 0.
+
+Why pages and not a 9-bit `PC`: every instruction that holds an address uses all 16 bits already, so a longer
+address would have meant a new encoding for every jump. With pages, every existing program, encoding and timing proof
+stays valid, and a jump within a page costs exactly what it did. `firmware/examples/big.asm` (379 words: an SPI
+target filling page 0, an I2C target and a UART in page 1) is the example.
+
+## Instructions
 
 The first version of the instruction set had no arithmetic, no data memory and no branch on data. Version 2
 adds all of those **without changing the encoding of any version 1 instruction**: every new instruction sits in
@@ -180,7 +205,8 @@ Version 1 had only `SHR` here (and ignored `ffff`).
 | 2 | `OUTA` | `OUT = A` (all eight push-pull outputs) |
 | 3 | `ODRVA` | open-drain pad `i` is pulled low if `A[i] == 0` and released if `A[i] == 1`, for all eight pads |
 | 4 | `PPA` | push-pull mode of the `uio` pads = `A & 0xCF`: a pad with its bit set is **driven**, low if `ODRV` / `ODRVC` / `ODRVA` pulled it and high if they released it; bit 0 returns it to open drain. Pads 4 and 5 (the loader's `STROBE` and `LOAD`) can never be driven. Reset: `0x00`, all open drain |
-| 5..15 | (undefined) | `NOP` |
+| 5 | `JMPF p` / `CALLF p` | jump / call to address `A` in page `p` (bit 0 = `p`, bit 1 = call), see "Pages" |
+| 6..15 | (undefined) | `NOP` |
 
 ### Shifts
 
@@ -199,8 +225,8 @@ first: the address is `(X + off) mod 16`.
 | `LDMX off` | `1111 1100 0 1 -- oooo` | `A = MEM[(X + off) & 15]` |
 | `STM off` | `1111 1100 1 0 -- oooo` | `MEM[off] = A` |
 | `STMX off` | `1111 1100 1 1 -- oooo` | `MEM[(X + off) & 15] = A` |
-| `JMPA` | `1111 1101 ---- ---0` | `PC = A` (computed jump; with `ADD` a jump table) |
-| `CALLA` | `1111 1101 ---- ---1` | push `PC+1`, `PC = A` |
+| `JMPA` | `1111 1101 ---- ---0` | `PC = A` (computed jump within the page; with `ADD` a jump table) |
+| `CALLA` | `1111 1101 ---- ---1` | push {page, `PC+1`}, `PC = A` |
 | `RETL imm8` | `1111 0111 iiii iiii` | `A = imm8`, then pop the return stack into `PC` (a table of `RETL` gives a lookup) |
 
 The remaining extended sub-opcodes (`0xE`, `0xF`) are `NOP`.
@@ -222,7 +248,7 @@ Two pipeline stages: in one clock the instruction of the thread whose slot it is
 executes. With the default schedule consecutive instructions belong to different threads and a thread's next
 fetch is three clocks after its execute, so it always sees its own updated `PC`, there are no data hazards, and no
 forwarding. With a faster schedule a thread owns two slots two clocks apart: its next fetch is then the clock
-right after its execute starts, so the new `PC` is forwarded straight from the execute stage into the fetch
+right after its execute starts, so the new page and `PC` are forwarded straight from the execute stage into the fetch
 address (the same path that `SPAWN` uses). Nothing else is forwarded: `A`, `X`, `C` and the memory are only
 read in the execute stage, and the thread's previous instruction has finished by then. Either way there is no
 branch penalty and the machine runs at the full clock.

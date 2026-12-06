@@ -3,7 +3,8 @@
 The chip runs one of two programs:
 
 - **the built-in ROM firmware** (UART, SPI, I2C or UART echo, picked by the mode pins), or
-- **a program the host loads into the 256-word program memory**, which replaces the ROM completely.
+- **a program the host loads into the 512-word program memory** (two pages of 256 words), which replaces the ROM
+  completely.
 
 ## Pins
 
@@ -18,9 +19,10 @@ The chip runs one of two programs:
 1. Reset the chip (`rst_n` low, then high) with LOAD low. This clears the ROM/RAM choice.
 2. Raise LOAD.
 3. For each byte of the image, in order: set `ui[7:0]`, then raise STROBE, then lower STROBE. Words are
-   sent **low byte first**, so word 0 is bytes 0 and 1, word 1 is bytes 2 and 3, and so on. The image is
-   256 words = 512 bytes. Optionally send one more byte, **byte 512**, the thread schedule (below). The byte
-   pointer wraps after 1024 bytes; bytes 513 to 1023 are ignored.
+   sent **low byte first**, so word 0 is bytes 0 and 1, word 1 is bytes 2 and 3, and so on. Page 0 is
+   256 words = 512 bytes. Optionally send one more byte, **byte 512**, the thread schedule (below). A program
+   that uses page 1 (more than 256 words, see "Pages" in `docs/isa.md`) then sends page 1: **bytes 513 to
+   1024** are words 256 to 511, again low byte first. Bytes after that are ignored.
 4. Lower LOAD (set the mode/start pins to the values the program expects at the same time). The CPU
    starts at address 0 about three clocks later.
 
@@ -59,9 +61,14 @@ longer does not write twice.
 
 ## Program memory
 
-- 256 words of 16 bits, the same size as the ROM and the whole 8-bit program counter range.
-- The memory has no reset. After power-up its contents are undefined, so always send the full 512 bytes.
+- 512 words of 16 bits in two pages of 256: page 0 is the same size as the ROM and the whole 8-bit program counter
+  range; a thread changes page with `JMPF` / `CALLF` (`docs/isa.md`, "Pages").
+- The memory has no reset. After power-up its contents are undefined, so always send the full 512 bytes of page 0.
   `tools/load_image.py` pads the image with `HALT` up to 256 words, so a program that runs off its end stops.
+  Page 1 is sent only by programs that use it (the image builder then pads it with `HALT` as well); a program that
+  never executes `JMPF` / `CALLF` never reads it.
+- **Every image made for the 256-word memory loads unchanged**: page 1 comes after the schedule byte, so the first
+  513 bytes mean exactly what they meant before.
 - Everything else (instructions, pins, timing, all four threads) behaves as in `docs/isa.md`. Firmware assembled for
   the ROM can be loaded unchanged: the whole ROM image (162 words) is loaded in one piece by the tests
   (`FROM_RAM=1`, see `test/test.py`, `firmware_image`) and behaves identically.
@@ -71,6 +78,8 @@ longer does not write twice.
 ```
 python3 tools/load_image.py build/image firmware/main.asm firmware/uart_tx.asm
 # -> build/image.bin (512 bytes, in transmission order) and build/image.hex (256 words)
+python3 tools/load_image.py build/big firmware/examples/big.asm
+# -> build/big.bin (1025 bytes: page 0, the schedule byte 0xE4, page 1) and build/big.hex (512 words)
 ```
 
 The testbench side of this protocol is `test/loader.py`. The whole directed test suite also runs with the
