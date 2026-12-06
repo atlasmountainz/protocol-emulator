@@ -30,7 +30,10 @@ module isolation #(
     input wire        rst_n,
     input wire [15:0] pins_in
 );
-  // The program memory: 512 words (two pages), each an arbitrary value that never changes ($anyconst).
+  // The program memory: 512 arbitrary words that never change ($anyconst), read at {page bit 0, PC}. The
+  // CPU addresses 16 pages; folding them onto two keeps the solver's problem small, so the proof covers
+  // every program whose even pages are equal and whose odd pages are equal (page 0 and page 1 arbitrary,
+  // and every page change still a change of the page register, which is compared in full).
   wire [8191:0] rom_flat;
   genvar gi;
   generate
@@ -45,51 +48,51 @@ module isolation #(
   wire sched_ok = sched[1:0] != sched[3:2] && sched[3:2] != sched[5:4] &&
                   sched[5:4] != sched[7:6] && sched[7:6] != sched[1:0];
 
-  wire [8:0]  fa_a, fa_b;
-  wire [8:0]  rom_addr_a, rom_addr_b;
-  wire [15:0] rom_data_a = rom_flat[16*(rom_addr_a) +: 16];
-  wire [15:0] rom_data_b = rom_flat[16*(rom_addr_b) +: 16];
+  wire [11:0] fa_a, fa_b;
+  wire [11:0] rom_addr_a, rom_addr_b;
+  wire [15:0] rom_data_a = rom_flat[16*(rom_addr_a[8:0]) +: 16];
+  wire [15:0] rom_data_b = rom_flat[16*(rom_addr_b[8:0]) +: 16];
   wire [7:0]  po_a, po_b, od_a, od_b;
 
   wire [31:0] pc_a, a_a, x_a, pc_b, a_b, x_b;
   wire [3:0]  c_a, act_a, c_b, act_b;
   wire [47:0] wait_a, wait_b;
   wire [7:0]  sp_a, sp_b;
-  wire [3:0]  pg_a, pg_b;
-  wire [143:0] stack_a, stack_b;
+  wire [15:0] pg_a, pg_b;
+  wire [191:0] stack_a, stack_b;
   wire [511:0] mem_a, mem_b;
   wire [15:0] ir_a, ir_b;
   wire [1:0]  slot_a, ethr_a, slot_b, ethr_b;
   wire        ev_a, ev_b, mbf_a, mbf_b;
 
   cpu cpu_a (.clk(clk), .rst_n(rst_n), .sched(sched), .pins_in(pins_in), .pins_out(po_a), .od_pull(od_a), .od_pp(),
-             .rom_addr(rom_addr_a), .rom_addr_rep(), .rom_data(rom_data_a),
+             .rom_addr(rom_addr_a), .fetch_next(), .rom_data(rom_data_a),
              .f_pc(pc_a), .f_a(a_a), .f_x(x_a), .f_c(c_a), .f_act(act_a), .f_wait(wait_a),
              .f_sp(sp_a), .f_fa(fa_a), .f_pg(pg_a), .f_stack(stack_a), .f_mem(mem_a), .f_ir(ir_a), .f_slot(slot_a),
              .f_ethr(ethr_a), .f_evalid(ev_a), .f_mb_full(mbf_a));
   cpu cpu_b (.clk(clk), .rst_n(rst_n), .sched(sched), .pins_in(pins_in), .pins_out(po_b), .od_pull(od_b), .od_pp(),
-             .rom_addr(rom_addr_b), .rom_addr_rep(), .rom_data(rom_data_b),
+             .rom_addr(rom_addr_b), .fetch_next(), .rom_data(rom_data_b),
              .f_pc(pc_b), .f_a(a_b), .f_x(x_b), .f_c(c_b), .f_act(act_b), .f_wait(wait_b),
              .f_sp(sp_b), .f_fa(fa_b), .f_pg(pg_b), .f_stack(stack_b), .f_mem(mem_b), .f_ir(ir_b), .f_slot(slot_b),
              .f_ethr(ethr_b), .f_evalid(ev_b), .f_mb_full(mbf_b));
 
   // ---- thread-T slices ----------------------------------------------------------------------
   wire [7:0]  tpc_a = pc_a[8*T+:8],  tpc_b = pc_b[8*T+:8];
-  wire        tpg_a = pg_a[T],       tpg_b = pg_b[T];
+  wire [3:0]  tpg_a = pg_a[4*T+:4], tpg_b = pg_b[4*T+:4];
   wire [7:0]  ta_a  = a_a[8*T+:8],   ta_b  = a_b[8*T+:8];
   wire [7:0]  tx_a  = x_a[8*T+:8],   tx_b  = x_b[8*T+:8];
   wire        tc_a  = c_a[T],        tc_b  = c_b[T];
   wire [11:0] tw_a  = wait_a[12*T+:12], tw_b = wait_b[12*T+:12];
   wire [1:0]  tsp_a = sp_a[2*T+:2],  tsp_b = sp_b[2*T+:2];
-  wire [35:0] tst_a = stack_a[36*T+:36], tst_b = stack_b[36*T+:36];
+  wire [47:0] tst_a = stack_a[48*T+:48], tst_b = stack_b[48*T+:48];
   wire [127:0] tm_a = mem_a[128*T+:128], tm_b = mem_b[128*T+:128];   // thread T's data memory
   wire        tact_a = act_a[T],     tact_b = act_b[T];
 
   // ---- helper invariants of one copy (proved for all reachable states in pipeline.v) --------
   function inv;
     input [31:0] pc;
-    input [3:0]  pg;
-    input [8:0]  fa;
+    input [15:0] pg;
+    input [11:0] fa;
     input [15:0] ir;
     input [1:0]  slot, ethr;
     input [7:0]  sc;            // the schedule table
@@ -99,15 +102,15 @@ module isolation #(
     begin
       sm1 = slot - 2'd1;
       inv = (!ev || ethr == sc[2*sm1 +: 2])        // I1: executes the thread fetched last clock
-            && (fa == {pg[sc[2*slot +: 2]], pc[8*sc[2*slot +: 2]+:8]})   // I2: fetch address is that thread's page and PC
+            && (fa == {pg[4*sc[2*slot +: 2]+:4], pc[8*sc[2*slot +: 2]+:8]})   // I2: fetch address is that thread's page and PC
             && (!ev || ir == romword);                       // I3: the instruction is the one at its PC
     end
   endfunction
 
   wire inv_a = inv(pc_a, pg_a, fa_a, ir_a, slot_a, ethr_a, sched, ev_a,
-                   rom_flat[16*({pg_a[ethr_a], pc_a[8*ethr_a+:8]}) +: 16]);
+                   rom_flat[16*({pg_a[4*ethr_a], pc_a[8*ethr_a+:8]}) +: 16]);
   wire inv_b = inv(pc_b, pg_b, fa_b, ir_b, slot_b, ethr_b, sched, ev_b,
-                   rom_flat[16*({pg_b[ethr_b], pc_b[8*ethr_b+:8]}) +: 16]);
+                   rom_flat[16*({pg_b[4*ethr_b], pc_b[8*ethr_b+:8]}) +: 16]);
 
   // ---- the relation that must hold forever ---------------------------------------------------
   wire t_same = tpc_a == tpc_b && tpg_a == tpg_b && ta_a == ta_b && tx_a == tx_b && tc_a == tc_b && tw_a == tw_b &&

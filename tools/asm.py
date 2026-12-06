@@ -7,8 +7,8 @@ Syntax: one instruction per line, `;` starts a comment, `label:` defines a label
 Numbers are decimal or 0x-hex. See docs/isa.md for the instruction set (version 2: ALU, conditional
 branches, data memory, JMPA/CALLA/RETL, wide pin ops, JMPF/CALLF).
 
-Pages: the loadable program memory has two pages of 256 words. `.page 1` on a line of its own starts
-page 1 (address 256; the rest of page 0 is filled with HALT). Every address field is 8 bits and a
+Pages: the loadable program memory has 16 pages of 256 words (4096 words). `.page N` on a line of its own
+starts page N (address 256 * N; the rest of the page before is filled with HALT; pages go forward). Every address field is 8 bits and a
 thread runs inside its current page, so a jump, branch, DJNZ, CALL, JPIN or SPAWN must name a label in
 the page it is in (the assembler checks this). A label used as an 8-bit value (LDA, RETL, ...) gives
 its address within its page, for JMPA / CALLA / JMPF / CALLF. `JMPF` / `CALLF` take the page: a
@@ -18,7 +18,8 @@ import sys
 
 ROM_DEPTH = 256   # the ROM: one page, 8-bit program counter
 PAGE = 256        # words per page of the loadable program memory
-RAM_DEPTH = 512   # two pages
+PAGES = 16
+RAM_DEPTH = PAGE * PAGES   # 4096 words
 HALT_WORD = 0xF000
 
 # mnemonic -> (opcode, operand names)
@@ -97,7 +98,7 @@ OPS = {
     "JMPA": (0xF, []),                      # PC = A
     "CALLA": (0xF, []),                     # push PC+1; PC = A
     "RETL": (0xF, ["imm8"]),                # A = imm8; return
-    "JMPF": (0xB, ["page"]),                # page = p; PC = A (jump to another page)
+    "JMPF": (0xB, ["page"]),                # page = p (0..15); PC = A (jump to another page)
     "CALLF": (0xB, ["page"]),               # push {page, PC+1}; page = p; PC = A
 }
 
@@ -161,8 +162,8 @@ def encode(mn, args, labels, lineno, here=0):
     elif mn in ("INH", "OUTA", "ODRVA", "PPA"):
         w |= WIDE_PIN[mn] << 8
     elif mn in ("JMPF", "CALLF"):
-        rng("page", 1)
-        w |= (0x5 << 8) | ((1 if mn == "CALLF" else 0) << 1) | v["page"]
+        rng("page", PAGES - 1)
+        w |= (0x5 << 8) | ((1 if mn == "CALLF" else 0) << 4) | v["page"]
     elif mn in MEM_OPS:
         rng("off", 15)
         w |= (0xC << 8) | MEM_OPS[mn] | v["off"]
@@ -218,8 +219,8 @@ def encode(mn, args, labels, lineno, here=0):
 
 
 def assemble(text, depth=RAM_DEPTH):
-    """Assemble `text`. Returns (words, labels); words[i] is the word at address i (page 1, if the
-    program has one, starts at index 256, with HALT words filling the rest of page 0)."""
+    """Assemble `text`. Returns (words, labels); words[i] is the word at address i (page N, if the
+    program has one, starts at index 256 * N, with HALT words filling the rest of the pages before)."""
     labels, lines = {}, []      # lines: (address, mnemonic, operands, line number)
     addr = 0
     page_set = False            # the next instruction's address was set by .page
@@ -229,8 +230,8 @@ def assemble(text, depth=RAM_DEPTH):
             continue
         if line.lower().startswith(".page"):
             parts = line.split()
-            if len(parts) != 2 or parts[1] not in ("0", "1"):
-                raise SystemExit(f"line {lineno}: use '.page 0' or '.page 1'")
+            if len(parts) != 2 or not parts[1].isdigit() or int(parts[1]) * PAGE >= depth:
+                raise SystemExit(f"line {lineno}: use '.page N' with N from 0 to {depth // PAGE - 1}")
             start = int(parts[1]) * PAGE
             if start < addr:
                 raise SystemExit(f"line {lineno}: .page {parts[1]}: already at address {addr}")

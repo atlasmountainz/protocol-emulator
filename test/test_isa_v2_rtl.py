@@ -885,7 +885,7 @@ async def test_two_pages_match_the_model(dut):
     for sched in (None, (0, 1, 0, 1), (0, 1, 0, 2), (1, 0, 3, 0)):
         await start_prog(dut, words, sched)
         uo, _ = await capture(dut, 4000)
-        m = isa_model.Model(list(words), sched or isa_model.DEFAULT_SCHEDULE, pages=2)
+        m = isa_model.Model(list(words), sched or isa_model.DEFAULT_SCHEDULE, pages=16)
         exp = []
         for _ in range(4000):
             m.clock(0)

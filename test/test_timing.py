@@ -139,15 +139,15 @@ def test_abstract_step_covers_the_model():
     seen_ops = set()
     for trial in range(60000):
         w = rng.getrandbits(16) if trial % 2 else (rng.choice([0x6, 0x7, 0x9, 0xB, 0xC, 0xF, 0x4, 0xA, 0x3, 0xE]) << 12 | rng.getrandbits(12))
-        pc = rng.randrange(512)                  # {page, PC}
+        pc = rng.randrange(4096)                 # {page, PC}
         a, x, c = rng.randrange(256), rng.randrange(256), rng.randrange(2)
         sp = rng.randrange(4)
-        stack = [rng.randrange(512) for _ in range(4)]
+        stack = [rng.randrange(4096) for _ in range(4)]
         mem = [rng.randrange(256) for _ in range(16)]
         pins = rng.getrandbits(16)
         mb_full = rng.randrange(2)
 
-        m = thread0_model([0] * 512)
+        m = thread0_model([0] * 4096)
         m.rom[pc] = w
         set_state(m, pc, a, x, c, sp, stack, mem)
         m.mb_full, m.mb = mb_full, rng.randrange(256)
@@ -227,7 +227,7 @@ def run_with_writes(words, seed, clocks=6000):
 def test_observed_times_are_inside_the_analysed_ranges():
     analysed = checked = 0
     for seed in range(1, 120):
-        words = sanitize(gen_program(seed, pages=2 if seed % 2 else 1))
+        words = sanitize(gen_program(seed, pages=[1, 2, 3, 16][seed % 4]))
         start = timing.initial_state(0, 0, 0, 0, mem_known=True)
         start = start[:5] + ((0, 0, 0, 0),) + start[6:]          # the model resets the stack to zeros
         try:
@@ -367,7 +367,7 @@ def test_forget_is_sound_on_random_programs():
     observed times of real runs are still inside."""
     compared = 0
     for seed in range(1, 60):
-        words = sanitize(gen_program(seed, pages=2 if seed % 2 else 1))
+        words = sanitize(gen_program(seed, pages=[1, 2, 3, 16][seed % 4]))
         start = timing.initial_state(0, 0, 0, 0, mem_known=True)
         start = start[:5] + ((0, 0, 0, 0),) + start[6:]
         rng = random.Random(seed)

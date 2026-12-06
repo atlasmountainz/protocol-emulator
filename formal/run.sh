@@ -12,7 +12,7 @@ DEPTH=${DEPTH:-12}
 
 prove() {   # prove <name> <top module> <extra yosys read args...>   (BASE_ONLY=1: counterexample search only)
   name=$1; top=$2; shift 2
-  yosys -q -p "read_verilog -formal -DFORMAL $CPU src/pc_rep.v $* ; \
+  yosys -q -p "read_verilog -formal -DFORMAL $CPU $* ; \
                prep -top $top ; flatten ; memory_map -rom-only ; async2sync ; dffunmap ; \
                write_smt2 -wires $OUT/$name.smt2" 2>&1 | grep -v -i warning || true
   echo "== $name: base case (from reset / assumed start) + induction, depth $DEPTH"

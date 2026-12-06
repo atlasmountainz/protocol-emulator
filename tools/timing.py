@@ -69,7 +69,7 @@ class AnalysisError(Exception):
 
 # ---------------------------------------------------------------------------------------------
 # Abstract state: (pc, a, x, c, sp, stack(4), mem(16)); a / x / c / stack entries / mem bytes are an
-# int or None (unknown). pc (and a return-stack entry) is the full 9-bit address {page, PC}: 256 * page
+# int or None (unknown). pc (and a return-stack entry) is the full 12-bit address {page, PC}: 256 * page
 # + PC. Every address field of an instruction names a word in the page the instruction is in.
 # ---------------------------------------------------------------------------------------------
 
@@ -104,7 +104,7 @@ def successors(st, w, thread, nonblocking):
     """
     pc, a, x, c, sp, stk, mem = st
     op, ext, imm = w >> 12, (w >> 8) & 0xF, w & 0xFF
-    page = pc & 0x100
+    page = pc & 0xF00
     pcn = page | ((pc + 1) & 0xFF)       # the PC wraps within its page
     imm_a = page | imm                   # an address field: a word of this page
     eff = ()
@@ -227,8 +227,8 @@ def successors(st, w, thread, nonblocking):
         if ext == 5:                                        # JMPF p / CALLF p: page p, PC = A
             if a is None:
                 raise AnalysisError(f"address {pc}: far jump with an unknown A (cannot follow it)")
-            tgt = 256 * (w & 1) + a
-            if w & 2:
+            tgt = 256 * (w & 15) + a
+            if w & 0x10:
                 ns = list(stk)
                 ns[sp] = pcn
                 return [(nxt(npc=tgt, sp=(sp + 1) & 3, stk=tuple(ns)), 1, ())]
@@ -302,7 +302,7 @@ class Graph:
     execution of the successor's."""
 
     def __init__(self, words, start_state, thread=0, nonblocking=False, max_nodes=MAX_NODES, forget=None):
-        rom = list(words) + [0xF000] * (512 - len(words))
+        rom = list(words) + [0xF000] * (4096 - len(words))
         self.words = rom
         forget = forget or {}            # pc -> set of 'A' 'X' 'C' 'MEM' to make unknown on arrival
 

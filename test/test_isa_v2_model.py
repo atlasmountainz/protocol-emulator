@@ -826,7 +826,7 @@ def test_generators_exercise_every_required_coverage_counter():
     total = {}
     for seed in range(1, 41):
         rng = random.Random(seed ^ 0x5EED)
-        model = Model(gen_program(seed, pages=2), effective_schedule(gen_schedule(seed)))
+        model = Model(gen_program(seed, pages=[2, 3, 16][seed % 3]), effective_schedule(gen_schedule(seed)))
         hold = rng.choice([1, 1, 2, 5, 20])
         ui = uio = 0
         for cyc in range(6000):
@@ -923,7 +923,7 @@ def test_rtl_schedule_without_thread_0():
 def test_far_instruction_encodings():
     w, labels = asm.assemble("LDA far\nJMPF far\nCALLF 0\nCALLF far\n.page 1\nfar: NOP")
     assert labels["far"] == 256 and len(w) == 257
-    assert w[:4] == [0x6000, 0xB501, 0xB502, 0xB503]       # LDA gives the address within its page
+    assert w[:4] == [0x6000, 0xB501, 0xB510, 0xB511]       # LDA gives the address within its page
     assert w[256] == 0xF400
 
 
@@ -961,7 +961,7 @@ def test_a_full_page_must_not_run_into_the_next():
 def test_rom_is_one_page():
     with pytest.raises(SystemExit) as e:
         asm.assemble("NOP\n.page 1\nNOP", asm.ROM_DEPTH)
-    assert "too long" in str(e.value)
+    assert "from 0 to 0" in str(e.value)
 
 
 def test_jmpf_callf_ret_between_pages():
@@ -1035,7 +1035,7 @@ def test_one_page_rom_mirrors_page_0():
     rom = Model(words_of(src), DEFAULT, pages=1)
     rom.run(40)
     assert rom.pins_out == 0x20 and rom.pg[0] == 1           # page 1 of the ROM is page 0 again
-    ram = Model(words_of(src), DEFAULT, pages=2)
+    ram = Model(words_of(src), DEFAULT, pages=16)
     ram.run(40)
     assert ram.pins_out == 0x01 and ram.act[0] == 0          # unloaded page 1 reads as HALT here
 
@@ -1066,3 +1066,18 @@ def test_load_image_layout(tmp_path):
         if size == 1025:
             assert data[512] == (0xE4 if sched is None else 0x44)    # the schedule byte sits between the pages
             assert data[513:515] == bytes([0x02, 0x20])              # page 1, word 0, low byte first
+
+
+def test_sixteen_pages():
+    """Page numbers 0..15 (4 bits): CALLF to every page and RET back, in order; .page 15 ends at 4095."""
+    src = ["LDX 0"] + [f"LDA 0\nCALLF {p}" for p in range(1, 16)] + ["HALT"]
+    for p in range(1, 16):
+        src += [f".page {p}", f"OUT {p + 16}", "RET"]
+    words, _ = asm.assemble("\n".join(src))
+    assert len(words) == 15 * 256 + 2 and words[15 * 256] == 0x201F
+    m = run("\n".join(src))
+    assert [v for _, v in m.pin_log] == list(range(17, 32)) and m.cov["RET_far"] == 15
+    with pytest.raises(SystemExit):
+        asm.assemble(".page 16\nNOP")
+    with pytest.raises(SystemExit):
+        asm.assemble("CALLF 16")

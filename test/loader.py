@@ -37,8 +37,9 @@ async def load_program(dut, words, rng=None, sched=None):
     with the same strobe sequence, and the chip takes it as the thread schedule, sched[0] | sched[1] << 2 |
     sched[2] << 4 | sched[3] << 6 (an illegal schedule is ignored by the chip, which then keeps the default
     0 1 2 3). Without `sched` the schedule register is not written and keeps its default.
-    A program of more than 256 words (assembled with `.page 1`) is sent as page 0 (padded to 256 words),
-    the schedule byte (the default 0 1 2 3 if `sched` is None) and page 1, padded with HALT to 256 words.
+    A program of more than 256 words (assembled with `.page N`) is sent as page 0 (padded to 256 words),
+    the schedule byte (the default 0 1 2 3 if `sched` is None) and pages 1, 2, ... up to its last one, each
+    padded with HALT to 256 words.
 
     Leaves LOAD high and the CPU held in reset; the caller releases it by lowering LOAD (and
     sets whatever pin values the program should start with). With `rng`, the host is sloppy:
@@ -46,8 +47,9 @@ async def load_program(dut, words, rng=None, sched=None):
     """
     page1 = []
     if len(words) > PAGE_WORDS:
-        assert len(words) <= 2 * PAGE_WORDS
-        page1 = list(words[PAGE_WORDS:]) + [HALT_WORD] * (2 * PAGE_WORDS - len(words))
+        assert len(words) <= 16 * PAGE_WORDS
+        pages = -(-len(words) // PAGE_WORDS)
+        page1 = list(words[PAGE_WORDS:]) + [HALT_WORD] * (pages * PAGE_WORDS - len(words))
         words = words[:PAGE_WORDS]
         if sched is None:
             sched = DEFAULT_SCHED

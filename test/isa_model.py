@@ -43,14 +43,14 @@ class Model:
     Nothing about the RTL's pipeline registers appears here.
     """
 
-    def __init__(self, rom, sched=DEFAULT_SCHEDULE, pages=2):
-        """`rom`: the program memory, page 0 then page 1 (up to 512 words; the rest reads as HALT).
-        pages=1 models the built-in ROM, which has one page: page 1 reads the same words as page 0."""
+    def __init__(self, rom, sched=DEFAULT_SCHEDULE, pages=16):
+        """`rom`: the program memory, page 0, 1, ... 15 (up to 4096 words; the rest reads as HALT).
+        pages=1 models the built-in ROM, which has one page: every page reads the same words as page 0."""
         assert valid_schedule(sched), f"illegal schedule {sched}: use effective_schedule()"
         assert len(rom) <= 256 * pages
         self.rom = rom + [HALT_WORD] * (256 * pages - len(rom))
         if pages == 1:
-            self.rom += self.rom
+            self.rom *= 16
         self.sched = tuple(sched)
         self.cov = {}
         self.reset()
@@ -268,15 +268,15 @@ class Model:
             elif ext == 4:
                 self.od_pp = a & 0xCF          # push-pull mode; never the loader's pads 4, 5
                 self.hit("PPA")
-            elif ext == 5:                     # JMPF p / CALLF p: page = p, PC = A
-                if w & 2:
+            elif ext == 5:                     # JMPF p / CALLF p: page = p (bits 3:0), PC = A; bit 4: call
+                if w & 0x10:
                     self.stack[t][self.sp[t]] = 256 * pg_next + pc_next
                     self.sp[t] = (self.sp[t] + 1) & 3
                     self.hit("CALLF")
                 else:
                     self.hit("JMPF")
-                self.hit(f"FAR_to{w & 1}_from{pg_next}")
-                pg_next, pc_next = w & 1, a
+                self.hit(f"FAR_to{min(w & 15, 2)}_from{min(pg_next, 2)}")
+                pg_next, pc_next = w & 15, a
             else:
                 self.hit("WIDE_undefined")     # NOP
         elif op == 0xC:
@@ -461,8 +461,9 @@ def _idioms():
 def gen_program(seed, pages=1):
     """Random assembly program. Every mnemonic is exercised; branch targets are random.
 
-    pages=2 adds a second page of random code (`.page 1`) that JMPF / CALLF / RET / RETL reach; with
-    pages=1 (the one-page ROM) a jump to page 1 runs page 0's code again.
+    pages=N (2..16) adds pages 1 .. N-1 of random code (`.page k`) that JMPF / CALLF / RET / RETL reach, and a
+    fixed path that takes thread 0 to page 1 and to page N-1 and back; with pages=1 (the one-page ROM) a jump
+    to another page runs page 0's code again.
 
     Roughly one program in five is version-1 only (the original instruction mix). The others mix in
     the version-2 instructions, undefined sub-opcodes (which must behave as NOP) and, in most of them,
@@ -525,7 +526,8 @@ def gen_program(seed, pages=1):
     v2 += [(m, 2, (lambda m=m: f"{m} {imm()}")) for m in ("XADD", "XCMP")]
     v2 += [(m, 2, (lambda m=m: m)) for m in ("INH", "OUTA", "ODRVA", "PPA")]
     v2 += [(m, 3, (lambda m=m: f"{m} {r.randrange(16)}")) for m in ("LDM", "STM", "LDMX", "STMX")]
-    v2 += [("JMPF", 2, lambda: f"JMPF {r.randrange(2)}"), ("CALLF", 2, lambda: f"CALLF {r.randrange(2)}")]
+    far = max(pages, 2)                        # pages a far jump may go to (in the ROM, all are page 0)
+    v2 += [("JMPF", 2, lambda: f"JMPF {r.randrange(far)}"), ("CALLF", 2, lambda: f"CALLF {r.randrange(far)}")]
     v2 += [("JMPA", 1, lambda: "JMPA"), ("CALLA", 1, lambda: "CALLA"),
            ("RETL", 2, lambda: f"RETL {imm()}"),
            ("UNDEF", 4, lambda: f"RAW{r.randrange(5)}")]
@@ -549,9 +551,11 @@ def gen_program(seed, pages=1):
         lines.append(f"SPAWN {t} {addr()}")
     # With two pages: thread 0 visits page 1 (CALLF there and RET back, JMPF within page 1, JMPF back to
     # page 0) through the fixed header that page 1 starts with (below).
-    if pages == 2:
+    if pages >= 2:
         lines += ["LDA 0", "CALLF 1", "LDA 6", "JMPF 1"]
         back = len(lines)
+        if pages >= 3:                         # and the last page: CALLF there, RET back
+            lines += ["LDA 0", f"CALLF {pages - 1}"]
     # ... then (version 2 programs) the prelude, then random code (shared by all threads).
     if v2_scale and r.random() < 0.8:
         idioms = [f for f in _idioms() if r.random() < 0.55]
@@ -563,12 +567,15 @@ def gen_program(seed, pages=1):
     while len(lines) < n + 3:
         cur[0] = len(lines)
         lines.append(gens[r.choices(names, weights)[0]]())
-    if pages == 2:                             # page 1: more random code (its addresses are 0..255 again)
-        n = r.randint(40, 256)
+    for pg in range(1, pages):                 # pages 1 .. N-1: more random code (addresses from 0 again)
+        n = r.randint(40, 256) if pg in (1, pages - 1) else r.randint(10, 60)
         first = len(lines) + 1
-        lines.append(".page 1")
-        lines += ["NOP", "LDA 4", "JMPF 1", "NOP", f"SPAWN {r.randrange(1, 4)} {r.randrange(8, 40)}", "RET",
-                  f"LDA {back}", "JMPF 0"]
+        lines.append(f".page {pg}")
+        if pg == 1:
+            lines += ["NOP", "LDA 4", "JMPF 1", "NOP", f"SPAWN {r.randrange(1, 4)} {r.randrange(8, 40)}", "RET",
+                      f"LDA {back}", "JMPF 0"]
+        elif pg == pages - 1:
+            lines += ["NOP", "RET"]
         while len(lines) < first + n:
             cur[0] = len(lines) - first
             lines.append(gens[r.choices(names, weights)[0]]())
@@ -577,15 +584,16 @@ def gen_program(seed, pages=1):
         if line.startswith("RAW"):             # undefined sub-opcode: assembled as NOP, patched below
             raw[i], lines[i] = _undefined_word(r, int(line[3:])), "NOP"
     words, _ = asm.assemble("\n".join(lines))
-    for i, word in raw.items():                # line index -> word address (page 1 starts at 256)
-        at = i if i < first_page1(lines) else 256 + i - first_page1(lines)
-        words[at] = word
+    at, addr_of = 0, {}                        # line index -> word address (page k starts at 256 * k)
+    for i, line in enumerate(lines):
+        if line.startswith(".page"):
+            at = 256 * int(line.split()[1])
+        else:
+            addr_of[i] = at
+            at += 1
+    for i, word in raw.items():
+        words[addr_of[i]] = word
     return words
-
-
-def first_page1(lines):
-    """Index of the first line of page 1 in a gen_program line list (len(lines) if none)."""
-    return lines.index(".page 1") + 1 if ".page 1" in lines else len(lines)
 
 
 def gen_schedule(seed):
@@ -611,5 +619,5 @@ def gen_schedule(seed):
 
 
 def write_hex(words, path):
-    rom = words + [HALT_WORD] * ((256 if len(words) <= 256 else 512) - len(words))
+    rom = words + [HALT_WORD] * (max(1, -(-len(words) // 256)) * 256 - len(words))
     Path(path).write_text("\n".join(f"{w:04X}" for w in rom) + "\n")
