@@ -62,6 +62,7 @@
     "u_pmem.u_sram VPWR VGND VDDARRAY! VSS!"
   ],
   "PDN_CFG": "dir::pdn_cfg.tcl",
+  "DRT_OPT_ITERS": 3,
   "ROUTING_OBSTRUCTIONS": [["Metal4", 1301.76, 71.82, 1718.40, 690.12]],
   "FP_MACRO_VERTICAL_HALO": 20,
   "MAGIC_MACRO_STD_CELL_SOURCE": "PDK",
