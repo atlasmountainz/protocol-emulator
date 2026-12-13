@@ -8,7 +8,8 @@
 # without its per-macro grid), sram_power below:
 #   1. removes the grid's Metal4 shapes (and their vias and pins) over the macro and over the channel above it;
 #   2. lays two horizontal Metal3 straps in that channel (VPWR, then VGND), between two rows of rails, long enough
-#      to cross the grid's stripes on either side of the macro, with Via3 arrays to every stripe of the same net;
+#      reaching 160 um either side of the macro (or to the core edge), with Via3 arrays to every grid stripe of the
+#      same net they cross;
 #   3. extends every power bar that reaches the macro's top edge up across both straps (Metal4), with Via3 arrays
 #      where bar and strap are the same net (VDD! and VDDARRAY! -> VPWR, VSS! -> VGND).
 # The macro is placed in orientation N (src/config.json) so its bars run vertically and their top ends face the
@@ -138,7 +139,7 @@ namespace eval sram_power {
         set ext_top [expr {$vg_y2 + [um 0.6]}]
         puts "sram_power: rail at $rail1, VPWR strap $vp_y1..$vp_y2, VGND strap $vg_y1..$vg_y2"
 
-        set strap_x1 $cx1
+        set strap_x1 [expr {max($cx1, $mx1 - [um 160])}]
         set strap_x2 [expr {min($cx2, $mx2 + [um 160])}]
 
         array set straps {}
