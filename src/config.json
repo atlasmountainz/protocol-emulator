@@ -31,15 +31,15 @@
   "//": "https://tinytapeout.com/faq/#how-can-i-map-an-additional-external-clock-to-one-of-the-gpios",
   "CLOCK_PORT": "clk",
 
-  "//": "The program memory is an IHP SRAM macro (4096 x 16, from the PDK, files vendored in macro/). It is rotated",
-  "//": "(R90) so that its Metal4 power bars run horizontally and every vertical power stripe crosses them, and",
-  "//": "placed at the left edge with its pins (on the right after the rotation) facing the logic.",
+  "//": "The program memory is an IHP SRAM macro (4096 x 16, from the PDK, files vendored in macro/), in orientation N",
+  "//": "at the left of the core with a channel above it for its power straps (src/pdn_cfg.tcl: sram_power) and its",
+  "//": "signal pins on its bottom edge.",
   "MACROS": {
     "RM_IHPSG13_1P_4096x16_c3_bm_bist": {
       "instances": {
         "u_pmem.u_sram": {
-          "location": [20, 140],
-          "orientation": "R90"
+          "location": [5.76, 71.82],
+          "orientation": "N"
         }
       },
       "gds": ["dir::../macro/RM_IHPSG13_1P_4096x16_c3_bm_bist/RM_IHPSG13_1P_4096x16_c3_bm_bist.gds"],
