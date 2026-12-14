@@ -6,7 +6,8 @@
 # 0.67 um apart on that grid, the middle is irregular, and VDD! / VDDARRAY! share columns with a gap between them).
 # So, after pdngen has made the ordinary grid (stdcell stripes and rails, as LibreLane's default pdn_cfg.tcl does,
 # without its per-macro grid), sram_power below:
-#   1. removes the grid's Metal4 shapes (and their vias and pins) over the macro and over the channel above it;
+#   1. removes the grid's Metal4 shapes (and their vias and pins) over the macro and over the channel above it; the
+#      stripe pieces below the macro stay, as wires without pins (power pins must reach the tile's top edge);
 #   2. lays two horizontal Metal3 straps in that channel (VPWR, then VGND), between two rows of rails, long enough
 #      reaching 160 um either side of the macro (or to the core edge), with Via3 arrays to every grid stripe of the
 #      same net they cross;
@@ -175,8 +176,9 @@ namespace eval sram_power {
                     foreach b [$bpin getBoxes] {
                         set x1 [$b xMin]; set y1 [$b yMin]; set x2 [$b xMax]; set y2 [$b yMax]
                         if { [overlaps $x1 $y1 $x2 $y2 $rx1 $ry1 $rx2 $ry2] } {
+                            # no pin on the piece left below the macro: Tiny Tapeout's power pins must reach the
+                            # tile's top edge (the piece stays as wire, powered through the rails)
                             set touched 1
-                            if { $y1 < $ry1 } { lappend boxes [list [$b getTechLayer] $x1 $y1 $x2 $ry1] }
                         } else {
                             lappend boxes [list [$b getTechLayer] $x1 $y1 $x2 $y2]
                         }
