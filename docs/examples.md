@@ -1,8 +1,8 @@
 # Loadable example programs
 
 The chip's ROM holds four built-in protocols (UART transmitter, SPI master, I2C master with an SCL monitor,
-full-duplex UART echo). Everything below is firmware that the host loads over the pins into the 256-word
-program memory (`docs/loading.md`); none of it is in the ROM and none of it needed a hardware change. Each
+full-duplex UART echo). Everything below is firmware that the host loads over the pins into the program
+memory (4096 words in 16 pages of 256; every example here fits in one or two pages) (`docs/loading.md`); none of it is in the ROM and none of it needed a hardware change. Each
 program has a cocotb test module that loads it through the real pin loader and drives it with a protocol
 model that checks the timing windows (`docs/verification.md`).
 The timing of the built-in protocols and of the WS2812, MIDI, 1-Wire, fast SPI, USB receiver, USB host, SWD, CAN and three-protocol programs is also proved for all

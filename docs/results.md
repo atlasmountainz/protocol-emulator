@@ -1,8 +1,102 @@
 # Hardware build results
 
 From the LibreLane build in CI (`gds` workflow) of the full four-thread design with instruction set version 2: CPU
+with ALU, 16 bytes of data memory per thread, a loadable thread schedule and the push-pull mode of the `uio` pads
+(`PPA`), 256-word ROM with the built-in firmware, a **4096-word loadable program memory (16 pages of 256 words) in an
+IHP SRAM macro** and the loader. IHP 130 nm CMOS5L, 8x4 tiles (the size confirmed for the March 2027 shuttle), 20 ns
+clock (50 MHz).
+
+| | |
+|---|---|
+| Program memory | one `RM_IHPSG13_1P_4096x16_c3_bm_bist` SRAM macro from the IHP PDK: 4096 x 16 bits, 416.64 x 618.3 µm = 257,609 µm² |
+| Standard cells (excluding fill and antenna diodes) | 10,714 |
+| of which flip-flops | 1,013 (512 the data memory, the rest the four threads' state, the loader and the pads) |
+| Standard-cell area (excluding fill) | 150,479 µm² (150,212 µm² without the antenna diodes) |
+| Core area (8x4 tiles) | about 1,208,000 µm²: the macro and the cells together use about 408,000 µm², 34 % |
+| Setup timing at 20 ns | no violations in any corner; the slowest corner (nom_slow 1.08 V 125 C) would run at 75.6 MHz |
+| Hold timing | no violations in any corner |
+| Routing | no DRC violations left after detailed routing |
+| Power grid | every shape of VPWR and VGND connected (OpenROAD PSM); worst IR drop 8.3 mV on VPWR, 5.7 mV on VGND |
+| Antenna, LVS | pass |
+| DRC | the precheck's full KLayout DRC of the final GDS (with the SRAM's own layout in it) passes; see below for Magic |
+| Precheck | pass |
+| Gate-level simulation of the synthesized netlist | the default cocotb suite (64 tests: the ROM firmware, the instruction set, 16 pages, the fast SPI master, the USB receiver and host, SWD, CAN, three protocols at once) passes with the PDK's simulation model of the SRAM (CI `gl_test`) |
+
+The post-route timing report also lists 19 max-slew and 4 max-capacitance warnings at the slow corner (none at the
+fast one); they do not stop the flow, and setup and hold are met with them.
+
+## From flip-flops to an SRAM macro
+
+The design before this one kept its 256-word program memory in flip-flops (the numbers are below, in "The 256-word
+flip-flop build"). That memory was most of the chip: about 4,100 flip-flops plus a 256-to-1 read multiplexer for
+each of the 16 bits, and the core was about half full. Bigger flip-flop memories did not route (next section). The
+SRAM macro stores 65,536 bits in 257,609 µm², about 4 µm² per bit; the flip-flop memory took roughly 110 µm² per bit
+once its multiplexers and wires are counted. So the chip now has 16 times the program memory in less area, and about
+two thirds of the core is still free for more.
+
+The CPU did not need a new pipeline for it. The macro registers its address on the clock edge and gives the word
+during the next cycle; the CPU already fetched that way (a registered fetch address `fa`, the word latched into the
+instruction register `ir` at the next edge), so the macro is fed `fa_next`, the address `fa` is about to take, and
+every instruction keeps its timing to the clock. The macro's worst read time (about 9 ns at the slow corner) fits in
+the 20 ns clock with the slack above. Writes come only from the loader, so the macro's single port is never wanted
+for a read and a write at once.
+
+Getting it through the Tiny Tapeout flow on CMOS5L took four builds:
+
+1. **The power grid.** On CMOS5L the tile's grid is vertical Metal4 stripes (TopMetal1 above them belongs to the Tiny
+   Tapeout top level), and the macro's power pins are vertical Metal4 bars on an 11.24 µm grid, with obstructions
+   between them, so no regular stripe pattern lands on them, and LibreLane's usual macro grid (connect Metal4 to the
+   vertical layer) is refused because both are Metal4. `src/pdn_cfg.tcl` makes the ordinary grid, then removes it
+   over the macro, lays two Metal3 straps (VPWR and VGND) in a channel above it, reaching the grid stripes on the
+   side, and extends every power bar that reaches the macro's top edge up across both straps, with Via3 arrays where
+   bar and strap are the same net: 72 bars and 1,920 via cuts.
+2. **Where the macro sits.** The first full build placed it at the left of the core and detailed routing never
+   converged (about 2,000 violations left after 6 hours, the CI limit). The tile's 43 signal pins are all on the top
+   edge between x = 30 and 191 µm, right above the macro, so every one of them had to squeeze sideways through the
+   power channel, and the router also used gaps in the macro's Metal4 that it could not really use (thousands of
+   shorts with the power bars). Moving the macro to the right of the core, away from the pins, and keeping signal
+   routing off Metal4 over it (a routing obstruction; its LEF already blocks Metal2 and Metal3) fixed both: the
+   routing converged to zero violations in a few minutes. A vertical halo of 20 µm keeps standard cells out of the
+   channel above it.
+3. **Magic's DRC.** On the full GDS, Magic's DRC spent hours inside the SRAM's own layout. It now runs on the DEF view
+   (the macro as its LEF abstract), and the full-layout DRC is the precheck's KLayout run, which passes. Magic's
+   DEF-view run reports 13 wide-metal spacing rules (`M2.f`, `M3.f`) at the macro's bottom edge: the abstract draws
+   Metal2 and Metal3 as one solid plate over the whole macro, so the wires to its pins look like they are next to a
+   400 µm wide plate. The real layout has no such plate, and the KLayout DRC of the real layout passes. The build
+   prints Magic's report (step "Magic DRC report").
+4. **The precheck's pin check.** The grid stripes under the macro had kept their power pins, which Tiny Tapeout
+   rejects because they do not reach the tile's top edge. They are now plain wires without pins (still powered
+   through the rails), and the precheck passes.
+
+The whole build (synthesis to GDS) takes about 45 minutes in CI.
+
+## Why the flip-flop memory stopped at 256 words
+
+With the 256-word flip-flop memory the core was about half full, so the obvious use of the rest was more program
+memory. Every address field of the instruction set is 8 bits, so more than 256 words needs a second page: two new instructions (`JMPF` / `CALLF`, a
+spare wide sub-opcode) jump to the address in `A` in another page, the return stack keeps the page, `SPAWN` starts a
+thread in its spawner's page, and the loader takes page 1 after the schedule byte, so every existing image loads
+unchanged. That version was built and verified (the reference model, the assembler with `.page 1`, the timing
+analyzer, 100 + 100 random differential seeds with code in both pages, the pipeline proof, three CPU mutants caught,
+and a 380-word example running an SPI target in page 0 with an I2C target and a UART in page 1); with the SRAM it
+became 16 pages. The flip-flop versions are kept on the branches `pmem512` and `pmem384`. Neither size made it
+through the layout:
+
+| Program memory | Utilization after synthesis | After placement and hold repair | Result |
+|---|---|---|---|
+| 256 words (the flip-flop build) | 0.40 | about 50 % | passes: timing at 20 ns, DRC, LVS, precheck |
+| 384 words (page 1 of 128) | 0.61 | 66 %, then 75 % | global routing congested, detailed routing failed |
+| 512 words (two pages of 256) | 0.78 | 81 %, then 96 % | detailed placement checks failed (cells overlap) |
+
+Setup timing was met at 20 ns in both (no violations after placement): the limit is wiring, not logic or speed.
+A flip-flop memory read in one clock is a 16-bit-wide multiplexer from every word, and each extra 128 words added
+about a fifth of the core in cells and far more than that in wires. That is what led to the SRAM macro above.
+
+## The 256-word flip-flop build
+
+The build before the SRAM macro, from the LibreLane build in CI (`gds` workflow) of the full four-thread design with instruction set version 2: CPU
 with ALU, 16 bytes of data memory per thread, a loadable thread schedule and the push-pull mode of the `uio` pads (`PPA`), 256-word ROM with the built-in firmware,
-256-word loadable program memory and loader. IHP 130 nm CMOS5L, 8x4 tiles (the size confirmed for the March 2027
+256-word loadable program memory in flip-flops and loader. IHP 130 nm CMOS5L, 8x4 tiles (the size confirmed for the March 2027
 shuttle), 20 ns clock (50 MHz).
 
 | | |
@@ -40,36 +134,12 @@ With the 128-word program memory added, the first layout failed setup timing at 
 The post-route report showed most of the critical path was not logic but a chain of weak buffers fanning
 the program counter out to the memory's read multiplexers (thousands of select pins). The fix was one copy
 of `PC[6:0]` per instruction bit (`src/pc_rep.v`, marked `keep_hierarchy` so synthesis does not merge the
-copies), so each copy drives a single bit slice. The change does not alter any instruction's timing.
+copies), so each copy drives a single bit slice. The change does not alter any instruction's timing. (The SRAM
+macro has no read multiplexer to fan out to, so `pc_rep.v` is gone in the current design.)
 
 Other options that were tried: a 64-word memory (met 20 ns), a slower 25 to 30 ns clock (met timing), and
 fetching both candidate next instructions in the same cycle (kept the 128 words but the layout tools did
 not finish within the CI time limit).
-
-## Why half the area is empty: a bigger program memory does not route
-
-The core is about half full, so the obvious use of the rest was more program memory. Every address field of the
-instruction set is 8 bits, so more than 256 words needs a second page: two new instructions (`JMPF` / `CALLF`, a
-spare wide sub-opcode) jump to the address in `A` in another page, the return stack keeps the page, `SPAWN` starts a
-thread in its spawner's page, and the loader takes page 1 after the schedule byte, so every existing image loads
-unchanged. That version was built and verified (the reference model, the assembler with `.page 1`, the timing
-analyzer, 100 + 100 random differential seeds with code in both pages, the pipeline proof, three CPU mutants caught,
-and a 380-word example running an SPI target in page 0 with an I2C target and a UART in page 1). It is kept on the
-branches `pmem512` and `pmem384`. Neither size made it through the layout:
-
-| Program memory | Utilization after synthesis | After placement and hold repair | Result |
-|---|---|---|---|
-| 256 words (this design) | 0.40 | about 50 % | passes: timing at 20 ns, DRC, LVS, precheck |
-| 384 words (page 1 of 128) | 0.61 | 66 %, then 75 % | global routing congested, detailed routing failed |
-| 512 words (two pages of 256) | 0.78 | 81 %, then 96 % | detailed placement checks failed (cells overlap) |
-
-Setup timing was met at 20 ns in both (no violations after placement): the limit is wiring, not logic or speed.
-A flip-flop memory read in one clock is a 16-bit-wide multiplexer from every word, and each extra 128 words added
-about a fifth of the core in cells and far more than that in wires. The dense way to fill the area is an IHP SRAM
-macro. It registers its address on the clock edge and gives the word during the next cycle, which is what the CPU
-already does with its registered fetch address (`fa`) and the instruction register (`ir`), so a macro fed with
-`fa_next` would keep every instruction's timing; the open questions are the macro's integration in the Tiny
-Tapeout flow (power grid, placement) and its access time at 20 ns.
 
 ## Earlier build, for reference
 

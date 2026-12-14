@@ -82,8 +82,8 @@ slots forwards the new `PC` with the old page (3 of 8 fail).
 
 ## 4. Formal proofs (`formal/`, Yosys + z3)
 
-Run with `formal/run.sh`, and in CI by `.github/workflows/formal.yaml` (one job per proof, and one that runs the
-broken CPUs below, on every push that changes the CPU or the proofs). The harnesses wrap the real `src/cpu.v`; the
+Run with `formal/run.sh`, or in CI with `.github/workflows/formal.yaml` (one job per proof, and one that runs the
+broken CPUs below; started by hand, because the proofs need more memory and time than a hosted runner always gives). The harnesses wrap the real `src/cpu.v`; the
 only change is a set of observation ports compiled in under `ifdef FORMAL`, so the chip's RTL is unchanged.
 
 - **Pipeline invariants** (`formal/pipeline.v`), proved inductively for every state reachable from reset, with
@@ -93,7 +93,11 @@ only change is a set of observation ports compiled in under `ifdef FORMAL`, so t
   previous clock; the fetch address is always that thread's page and program counter; the instruction register holds the
   word at that page and program counter (512 arbitrary words, read at {page bit 0, `PC`}: every program whose even
   pages are equal and whose odd pages are equal); the slot counter advances by
-  exactly one every clock. Result with the two-page memory: base case and induction both pass.
+  exactly one every clock. Result: base case and induction both pass on the two-page version of the CPU. **Not yet
+  re-proved on the 16-page CPU** (4-bit page numbers in the fetch address, the thread state and the return stack):
+  on a GitHub-hosted runner the job was stopped for lack of resources, and a run here (7 GB of memory) ran z3 out of
+  memory in the base case. The 16-page CPU is covered by the random differential test
+  (section 2, every eighth seed uses all 16 pages) and the gate-level run of the suite.
 - **Thread isolation** (`formal/isolation.v`), for each of the four threads: two copies of the CPU receive the
   same pins and have the same program memory, and thread T starts in the same state in both, but the other
   three threads start in arbitrary, different states. The proof is that thread T then stays identical in both
@@ -152,9 +156,9 @@ CPU, so it is not part of the gate-level run.
   compared with the document for the device actually used.
 - No analog or pad-level simulation; the I/O is checked only at the digital boundary.
 - Not run on an FPGA. The Tiny Tapeout FPGA flow for the demo board's ICE40UP5K was tried once (the `fpga` workflow,
-  started by hand): the design needs 10,747 logic cells and the part has 5,280, because the 256-word program memory
-  is built from flip-flops, as it is on the chip. A version of the memory that maps to the FPGA's block RAM was not
-  made.
+  started by hand) with the earlier 256-word flip-flop program memory: the design needed 10,747 logic cells and the
+  part has 5,280. The chip's memory is now an SRAM macro, which the FPGA flow cannot use; a version of the memory
+  that maps to the FPGA's block RAM was not made.
 - The protocol models in the testbenches are written by the same author as the firmware. They are checked
   against the published timing parameters, but not against a physical device.
 - Isolation is proved with the channel and SPAWN excluded for the thread under test. Threads that do use the
