@@ -3,7 +3,7 @@
 The chip runs one of two programs:
 
 - **the built-in ROM firmware** (UART, SPI, I2C or UART echo, picked by the mode pins), or
-- **a program the host loads into the 512-word program memory** (two pages of 256 words), which replaces the ROM
+- **a program the host loads into the 4096-word program memory** (16 pages of 256 words), which replaces the ROM
   completely.
 
 ## Pins
@@ -21,8 +21,9 @@ The chip runs one of two programs:
 3. For each byte of the image, in order: set `ui[7:0]`, then raise STROBE, then lower STROBE. Words are
    sent **low byte first**, so word 0 is bytes 0 and 1, word 1 is bytes 2 and 3, and so on. Page 0 is
    256 words = 512 bytes. Optionally send one more byte, **byte 512**, the thread schedule (below). A program
-   that uses page 1 (more than 256 words, see "Pages" in `docs/isa.md`) then sends page 1: **bytes 513 to
-   1024** are words 256 to 511, again low byte first. Bytes after that are ignored.
+   that uses more pages (more than 256 words, see "Pages" in `docs/isa.md`) then sends them in order, 512 bytes
+   each: **bytes 513 to 1024** are page 1 (words 256 to 511), bytes 1025 to 1536 page 2, and so on up to page 15.
+   Bytes after page 15 are ignored.
 4. Lower LOAD (set the mode/start pins to the values the program expects at the same time). The CPU
    starts at address 0 about three clocks later.
 
@@ -61,14 +62,16 @@ longer does not write twice.
 
 ## Program memory
 
-- 512 words of 16 bits in two pages of 256: page 0 is the same size as the ROM and the whole 8-bit program counter
-  range; a thread changes page with `JMPF` / `CALLF` (`docs/isa.md`, "Pages").
+- 4096 words of 16 bits in 16 pages of 256, in an IHP SRAM macro (`RM_IHPSG13_1P_4096x16`, a foundry macro of the
+  PDK, `src/pmem.v`): page 0 is the same size as the ROM and the whole 8-bit program counter range; a thread changes
+  page with `JMPF` / `CALLF` (`docs/isa.md`, "Pages"). While LOAD is high the CPU is held in reset and the loader
+  owns the SRAM's single port.
 - The memory has no reset. After power-up its contents are undefined, so always send the full 512 bytes of page 0.
   `tools/load_image.py` pads the image with `HALT` up to 256 words, so a program that runs off its end stops.
-  Page 1 is sent only by programs that use it (the image builder then pads it with `HALT` as well); a program that
-  never executes `JMPF` / `CALLF` never reads it.
-- **Every image made for the 256-word memory loads unchanged**: page 1 comes after the schedule byte, so the first
-  513 bytes mean exactly what they meant before.
+  Pages after page 0 are sent only up to the program's last one (the image builder pads each with `HALT` as well);
+  a program never reads a page it does not jump to.
+- **Every image made for the 256-word memory loads unchanged**: the other pages come after the schedule byte, so
+  the first 513 bytes mean exactly what they meant before.
 - Everything else (instructions, pins, timing, all four threads) behaves as in `docs/isa.md`. Firmware assembled for
   the ROM can be loaded unchanged: the whole ROM image (162 words) is loaded in one piece by the tests
   (`FROM_RAM=1`, see `test/test.py`, `firmware_image`) and behaves identically.

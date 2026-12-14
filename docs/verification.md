@@ -34,7 +34,7 @@ the timing windows:
 | `test_spi_master_fast.py` | 13 | SPI master at 5 MHz (schedule `0,1,0,2`) and 8.33 MHz (`0,1,0,1`): SCK period and duty from edge timestamps, MOSI setup and hold, CS_N timing, MISO sampling window; 17 firmware mutants |
 | `test_usb_ls_rx_rtl.py` | 3 | the low-speed USB receiver (`docs/usb-low-speed.md`) on pins only: known packets, ±1.5 % bit rate with jitter and skew, wrong CRCs / PID / stuffing violation and recovery; the same scenarios run on the instruction-set model in `test_usb_ls_rx_model.py` (pure Python, 25 tests) against the bus model `test/usb_ls.py` (`test_usb_ls_model.py`, 55 tests, published CRC check values) |
 | `test_usb_ls_host_rtl.py` | 2 | the low-speed USB host (`docs/usb-low-speed.md`) on pins only, against the device model of `usb_host_bus.py`: bus reset, keep-alives, SETUP + DATA0 decoded with the reference model, every transition against the bit grid, EOPs, the release of the lines, no contention, the handshake shown on `uo` (ACK at -1.5 %, NAK at +1.5 % after a request that needs bit stuffing). On the instruction-set model: `test_usb_ls_host_model.py` (35 tests, 8 firmware mutants), pure Python |
-| `test_big.py` | 2 | three protocols at the same time from a two-page image (`big.asm`, 379 words, `docs/examples-multi.md`): an SPI target in page 0 (every command and 40 random frames, every MISO bit against the reference model of `test_spi_target.py`, modes 0 and 3), the I2C target with 16 registers and the UART status line in page 1, all through the pins at once |
+| `test_big.py` | 2 | three protocols at the same time from a two-page image (`big.asm`, 380 words, `docs/examples-multi.md`): an SPI target in page 0 (every command and 40 random frames, every MISO bit against the reference model of `test_spi_target.py`, modes 0 and 3), the I2C target with 16 registers and the UART status line in page 1, all through the pins at once |
 | `test_multi.py` | 2 | three protocols at the same time from one image (`docs/examples-multi.md`): random I2C register traffic at 400 kHz and all 16 registers at 100 kHz on thread 2, while threads 0 and 1 drive a WS2812 strip and thread 3 sends UART lines; the LED waveform must be exactly the stand-alone program's, to the clock, and every UART frame on the 432-clock grid |
 | `test_swd_can_rtl.py` | 4 | the SWD host and the CAN receiver (`docs/examples-swd-can.md`) on pins only: the SWD power-up sequence against a debug-port model with WAIT answers and a wrong parity bit, nobody there, FAULT; CAN frames at 1 % off with jitter received and acknowledged in the ACK slot, a wrong CRC and an error flag not acknowledged, listen-only. The same and many more scenarios run on the instruction-set model in `test_swd_model.py` (34 tests, 8 firmware mutants) and `test_can_model.py` (42 tests, 10 firmware mutants), pure Python |
 | `test_isa_v2_rtl.py` | 21 | the ISA v2 instructions on the real chip: ALU with carry and borrow corner values, every branch condition taken and not taken, data memory (direct, X-indexed, wraparound, per thread), `JMPA` / `CALLA` / `RETL` lookup tables, wide pin access, the push-pull mode of the `uio` pads (`PPA`: driven high and low, the loader's pads never), undefined sub-opcodes as `NOP`, every kind of thread schedule (default, `0,1,0,2`, `0,1,0,1`, ... , an illegal one, none sent); a two-page program (`CALLF` there and `RET` back, `JMPF` both ways, `CALLA` / `RETL` / `JMPA` in page 1, `SPAWN` from page 1, the `PC` wrapping within page 1) clock for clock against the model with four schedules, and the loader taking page 1 after the schedule byte |
@@ -55,9 +55,11 @@ clear, memory wraparound, ...) must all be hit across the seeds, otherwise the r
 
 Latest runs on the final design: 100 of 100 seeds match with the program in the ROM, and 100 of 100 match with
 each program loaded into the program memory over the pins with its own schedule. In the loaded runs every random
-program has random code in page 1 too (up to 512 words) and a fixed header that sends thread 0 there and back, so
+program has random code in other pages too: 2 or 3 pages, and every eighth seed all 16 (up to 4096 words, so every
+bit of the page number is used), with a fixed header that sends thread 0 to page 1 and to the last page and back, so
 `JMPF` / `CALLF` in both directions, returns across pages and `SPAWN` from page 1 are all required counters; in the
-ROM (one page, where page 1 is page 0 again) the program is at most 256 words. The model itself has 496 pure-Python
+ROM (one page, where every page is page 0 again) the program is at most 256 words. The RTL reads the program from
+the SRAM macro's simulation model (from the PDK). The model itself has 496 pure-Python
 tests with hand-derived expected values; 17 deliberate
 mutations of the model (borrow polarity, rotate carry, memory wraparound, fetch slot, memory sharing, ...) were
 each caught.
@@ -89,7 +91,8 @@ only change is a set of observation ports compiled in under `ifdef FORMAL`, so t
   constant, so the proof covers the default schedule and all the faster ones, including the program-counter
   forwarding path that a thread owning two slots needs): the instruction being executed belongs to the thread that the schedule fetched in the
   previous clock; the fetch address is always that thread's page and program counter; the instruction register holds the
-  word at that page and program counter (the program memory is 512 arbitrary words); the slot counter advances by
+  word at that page and program counter (512 arbitrary words, read at {page bit 0, `PC`}: every program whose even
+  pages are equal and whose odd pages are equal); the slot counter advances by
   exactly one every clock. Result with the two-page memory: base case and induction both pass.
 - **Thread isolation** (`formal/isolation.v`), for each of the four threads: two copies of the CPU receive the
   same pins and have the same program memory, and thread T starts in the same state in both, but the other

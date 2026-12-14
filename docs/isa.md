@@ -74,30 +74,35 @@ Programs that rely on that (see `firmware/echo.asm`) get synchronisation for fre
 
 ## Pages
 
-16-bit instructions, 8-bit program counter. The loadable program memory has **512 words in two pages of 256**
-(`docs/loading.md`); the ROM has one page of 256. Unused ROM addresses read as `HALT`.
+16-bit instructions, 8-bit program counter. The loadable program memory has **4096 words in 16 pages of 256**
+(an SRAM macro, `docs/loading.md`); the ROM has one page of 256. Unused ROM addresses read as `HALT`.
 
 Every address field in the instruction set is 8 bits, so every jump, branch, `DJNZ`, `CALL`, `JPIN`, `SPAWN`, `JMPA`
 and `CALLA` goes to a word **in the page the thread is in**, and the `PC` wraps from 255 to 0 within its page. Each
-thread has its own page bit; the fetch address is `256 * page + PC`. Only three things change a thread's page:
+thread has its own 4-bit page; the fetch address is `256 * page + PC`. Only three things change a thread's page:
 
 | Instruction | Encoding | Effect |
 |---|---|---|
-| `JMPF p` | `1011 0101 ---- --0p` | `page = p`, `PC = A` (a jump to another page; the target address is in `A`) |
-| `CALLF p` | `1011 0101 ---- --1p` | push {page, `PC+1`} on the return stack, then `page = p`, `PC = A` |
-| `RET`, `RETL` | | return to the page **and** `PC` that were pushed (so a page-1 routine can be called from page 0) |
+| `JMPF p` | `1011 0101 ---0 pppp` | `page = p` (0 to 15), `PC = A` (a jump to another page; the target address is in `A`) |
+| `CALLF p` | `1011 0101 ---1 pppp` | push {page, `PC+1`} on the return stack, then `page = p`, `PC = A` |
+| `RET`, `RETL` | | return to the page **and** `PC` that were pushed (so a routine in any page can be called from any other) |
 
 `SPAWN` starts a thread in its spawner's page, and at reset every thread is in page 0, so **a program of up to 256
-words never leaves page 0 and runs exactly as it always did**. A program that does not fit puts code in page 1 and
-reaches it with `LDA label` + `JMPF label` (or `CALLF label`); a thread started from page 1 runs in page 1. Both take
-one turn, like every other jump. In the assembler, `.page 1` starts page 1, a label used as an 8-bit value gives
-its address within its page, and a jump to a label in the other page is an error (it would land at the same address
-in the wrong page). In the ROM (one page) page 1 reads the same words as page 0.
+words never leaves page 0 and runs exactly as it always did**. A program that does not fit puts code in other pages
+and reaches it with `LDA label` + `JMPF label` (or `CALLF label`); a thread started from page `p` runs in page `p`.
+Both take one turn, like every other jump. In the assembler, `.page N` starts page N, a label used as an 8-bit value
+gives its address within its page, and a jump to a label in another page is an error (it would land at the same
+address in the wrong page). In the ROM (one page) every page reads the same words as page 0.
 
 Why pages and not a 9-bit `PC`: every instruction that holds an address uses all 16 bits already, so a longer
 address would have meant a new encoding for every jump. With pages, every existing program, encoding and timing proof
-stays valid, and a jump within a page costs exactly what it did. `firmware/examples/big.asm` (379 words: an SPI
+stays valid, and a jump within a page costs exactly what it did. `firmware/examples/big.asm` (380 words: an SPI
 target filling page 0, an I2C target and a UART in page 1) is the example.
+
+Why the timing did not change with the SRAM: the SRAM registers its address on the clock edge and gives the word
+during the next clock. The CPU's fetch address was already a register (`fa`), read during the clock after the edge
+that loads it, so the SRAM is given the value that register is about to take (`fetch_next`) and returns the same
+word in the same clock as the flip-flop memory of earlier versions did.
 
 ## Instructions
 
