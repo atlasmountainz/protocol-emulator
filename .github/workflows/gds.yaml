@@ -18,6 +18,12 @@ jobs:
         with:
           pdk: ihp-sg13cmos5l # or ihp-sg13g2
 
+      # Magic's DRC runs on the DEF view (src/config.json); print what it finds, since the full KLayout DRC of the
+      # precheck is the sign-off and the build logs are otherwise only in the GDS_logs artifact.
+      - name: Magic DRC report
+        if: always()
+        run: cat runs/wokwi/*-magic-drc/reports/drc.magic.rpt || true
+
   precheck:
     needs: gds
     runs-on: ubuntu-24.04
