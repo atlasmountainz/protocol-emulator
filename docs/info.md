@@ -19,7 +19,8 @@ with `SPAWN`. The instruction set and the architecture are in `docs/isa.md`.
 
 Beyond pins and timing, the instruction set has an 8-bit ALU (add, subtract with carry, and/or/xor, rotates,
 compares), branches on data (carry, zero, sign, A equal to X), 16 bytes of private data memory per thread,
-computed jumps and calls (so jump tables and lookup tables), and wide pin access. A loadable *schedule* can give
+an **8 KB data memory shared by all threads** (a second SRAM macro, read and written through a per-thread pointer
+with `XLD` / `XST`), computed jumps and calls (so jump tables and lookup tables), and wide pin access. A loadable *schedule* can give
 one thread two of the four clock slots, so that thread runs one instruction every 40 ns instead of 80 ns (the
 default schedule is thread 0, 1, 2, 3). All of the ROM firmware below uses only the original, simple
 subset; the loadable programs in `docs/examples.md` use the rest.
@@ -49,11 +50,11 @@ Same silicon, four protocols, chosen by firmware. The original fixed-logic UART
 The ROM firmware above is only the default. The chip also has a 4096-word program memory (an SRAM macro, 16 pages of 256,
 `JMPF` / `CALLF` switch between them) that the host fills over the pins, so a new protocol is a new program, not a new chip. Raise `uio[5]` (LOAD), put each
 byte on `ui[7:0]` and pulse `uio[4]` (STROBE), low byte of each 16-bit word first, 512 bytes for page 0 (then,
-for a bigger program, a schedule byte and 512 bytes for each further page), then lower LOAD and the CPU starts the new
-program at address 0. A reset without LOAD brings back the ROM
+for a bigger program, a schedule byte and 512 bytes for each further page, and after the 16 pages, optionally, up to
+8192 bytes for the data memory), then lower LOAD and the CPU starts the new program at address 0. A reset without LOAD brings back the ROM
 firmware. Details and timing are in `docs/loading.md`; `tools/load_image.py` builds the image from
 assembly source. Ready-made programs for I2C and SPI targets, 1-Wire, JTAG, SWD, a CAN receiver, a low-speed USB host and receiver,
-WS2812, PS/2, MIDI, and three protocols at once (from one page and from both) are listed in `docs/examples.md`. The `uio` pads are open drain after
+WS2812, PS/2, MIDI, an 8 KB SPI EEPROM (its contents in the shared data memory), and three protocols at once (from one page and from both) are listed in `docs/examples.md`. The `uio` pads are open drain after
 reset; a program can switch them to push-pull with `PPA` (never the loader's `uio[5:4]`) to drive both levels.
 
 ## How to test

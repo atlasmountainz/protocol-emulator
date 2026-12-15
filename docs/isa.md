@@ -38,9 +38,9 @@ on exact clock cycles while another thread, at the same time, is receiving, or c
 
 ## State
 
-Per thread: `PC` (8 bit), a **page** (1 bit, below), `A` (8-bit accumulator), `X` (8-bit index / counter), `C` (carry
-or borrow flag), a stall counter for `WAIT`, a **4-entry circular return stack** (each entry is a page and a `PC`) and
-**16 bytes of private data memory**.
+Per thread: `PC` (8 bit), a **page** (4 bit, below), `A` (8-bit accumulator), `X` (8-bit index / counter), `C` (carry
+or borrow flag), a stall counter for `WAIT`, a **4-entry circular return stack** (each entry is a page and a `PC`),
+**16 bytes of private data memory** and `DP`, a 13-bit **pointer into the shared data memory** (below).
 Abandoning a call with a `JMP` instead of `RET` is safe. The data memory is cleared by reset (and so by every
 program load) and is not touched by `SPAWN` or `HALT`; no other thread can read or write it.
 
@@ -56,6 +56,8 @@ Shared by all threads:
   a slave holding a line low (I2C clock stretching) is visible to the firmware.
 - **Input pins**: `0-7` = `ui[7:0]`, `8-15` = `uio[7:0]`, through a 2-flop synchroniser.
 - **The channel**: a one-byte mailbox with blocking `SEND` / `RECV`.
+- **The shared data memory**: 8192 bytes (a second SRAM macro), read and written with `XLD` / `XST` through each
+  thread's `DP`. See "Shared data memory" below.
 
 At reset only thread 0 runs, at address 0. The other three are stopped until a thread starts them with `SPAWN`.
 
@@ -201,7 +203,7 @@ Version 1 had only `SHR` here (and ignored `ffff`).
 | 2 | `XCMP imm8` | `C = 1` if `X < imm8` |
 | 3..15 | (undefined) | `NOP` |
 
-### Wide pin access (`1011 ffff ---- ----`)
+### Wide pin access, far jumps and the shared memory (`1011 ffff ---- ----`)
 
 | ffff | Mnemonic | Effect |
 |---|---|---|
@@ -210,8 +212,43 @@ Version 1 had only `SHR` here (and ignored `ffff`).
 | 2 | `OUTA` | `OUT = A` (all eight push-pull outputs) |
 | 3 | `ODRVA` | open-drain pad `i` is pulled low if `A[i] == 0` and released if `A[i] == 1`, for all eight pads |
 | 4 | `PPA` | push-pull mode of the `uio` pads = `A & 0xCF`: a pad with its bit set is **driven**, low if `ODRV` / `ODRVC` / `ODRVA` pulled it and high if they released it; bit 0 returns it to open drain. Pads 4 and 5 (the loader's `STROBE` and `LOAD`) can never be driven. Reset: `0x00`, all open drain |
-| 5 | `JMPF p` / `CALLF p` | jump / call to address `A` in page `p` (bit 0 = `p`, bit 1 = call), see "Pages" |
-| 6..15 | (undefined) | `NOP` |
+| 5 | `JMPF p` / `CALLF p` | jump / call to address `A` in page `p` (bits 3:0 = `p`, bit 4 = call), see "Pages" |
+| 6 | `XLD`, `XLDI`, `XLDX`, `XLDXI` | `A` = shared memory byte, see "Shared data memory" |
+| 7 | `XST`, `XSTI`, `XSTX`, `XSTXI` | shared memory byte = `A` |
+| 8 | `XPTR` | `DP = {X[4:0], A}` |
+| 9 | `XADV imm8` | `DP = DP + imm8` |
+| 10 | `XPL`, `XPH` | `A = DP[7:0]` / `A = DP[12:8]` |
+| 11..15 | (undefined) | `NOP` |
+
+### Shared data memory
+
+8192 bytes that every thread can read and write: buffers, tables, the contents of a memory the chip pretends to be
+(`firmware/examples/spi_eeprom.asm`, an 8 KB SPI EEPROM), or data passed between threads. Each thread has its own
+13-bit pointer `DP` (0 after reset and after `SPAWN`); addresses wrap from 8191 to 0. The host can load the memory
+with the program (`docs/loading.md`); otherwise its contents after power-up are undefined (it is an SRAM, and reset
+does not clear it).
+
+| Mnemonic | Encoding | Effect |
+|---|---|---|
+| `XLD` | `1011 0110 ---- --00` | `A = XMEM[DP]` |
+| `XLDI` | `1011 0110 ---- --01` | `A = XMEM[DP]`, then `DP = DP + 1` |
+| `XLDX` | `1011 0110 ---- --10` | `A = XMEM[DP + X]` |
+| `XLDXI` | `1011 0110 ---- --11` | `A = XMEM[DP + X]`, then `DP = DP + 1` |
+| `XST`, `XSTI`, `XSTX`, `XSTXI` | `1011 0111 ---- --xi` | `XMEM[DP (+ X)] = A`, the same address forms |
+| `XPTR` | `1011 1000 ---- ----` | `DP = {X[4:0], A}` (`LDX hi`, `LDA lo`, `XPTR`) |
+| `XADV imm8` | `1011 1001 iiii iiii` | `DP = DP + imm8` (skip ahead; wraps at 8192) |
+| `XPL` / `XPH` | `1011 1010 ---- ---h` | `A = DP[7:0]` (`h = 0`) / `A = DP[12:8]` (`h = 1`) |
+
+Like every other instruction these take one turn, and no flag changes. `XLDX` with a fixed `DP` and a changing `X` is
+a table lookup; `XLDI` / `XSTI` stream through a buffer. Only one instruction runs per clock, so two threads never
+race on a byte: whichever instruction runs first, its access happens first.
+
+How the hardware does it without a stall: the SRAM registers its address on the clock edge, like the program memory.
+The access is started at the edge between the instruction's fetch and its execute. During the fetch clock the
+instruction word is already there, and the thread's `DP`, `X` and `A` are final (only the thread's own execute
+changes them, at least one clock earlier), as is whether it will execute at all (running, no `WAIT` pending). So
+the address, the store data and the read / write decision go to the SRAM during the fetch clock, and a load's byte
+comes out during the execute clock, in time to be written to `A`.
 
 ### Shifts
 
@@ -219,7 +256,7 @@ Version 1 had only `SHR` here (and ignored `ffff`).
 |---|---|---|---|
 | 0xC | `SHL` | `1100 ---- ---- ----` | `C = A[7]; A = A << 1` (zero fill); the other `ffff` values are `NOP` |
 
-### Data memory and computed jumps (extended family)
+### Private data memory and computed jumps (extended family)
 
 Each thread has 16 private bytes. `LDM` / `STM` address them directly with `off` (0..15); `LDMX` / `STMX` add `X`
 first: the address is `(X + off) mod 16`.

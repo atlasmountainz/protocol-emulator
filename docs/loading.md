@@ -6,6 +6,8 @@ The chip runs one of two programs:
 - **a program the host loads into the 4096-word program memory** (16 pages of 256 words), which replaces the ROM
   completely.
 
+With either one the host can also load the **8 KB shared data memory** (`docs/isa.md`, "Shared data memory").
+
 ## Pins
 
 | Pin | Name | Direction | Meaning |
@@ -22,8 +24,9 @@ The chip runs one of two programs:
    sent **low byte first**, so word 0 is bytes 0 and 1, word 1 is bytes 2 and 3, and so on. Page 0 is
    256 words = 512 bytes. Optionally send one more byte, **byte 512**, the thread schedule (below). A program
    that uses more pages (more than 256 words, see "Pages" in `docs/isa.md`) then sends them in order, 512 bytes
-   each: **bytes 513 to 1024** are page 1 (words 256 to 511), bytes 1025 to 1536 page 2, and so on up to page 15.
-   Bytes after page 15 are ignored.
+   each: **bytes 513 to 1024** are page 1 (words 256 to 511), bytes 1025 to 1536 page 2, and so on up to page 15
+   (bytes 7681 to 8192). The bytes after page 15 go into the **shared data memory**, one byte each from address 0
+   (bytes 8193 to 16384, see "Data memory" below). Bytes after those are ignored.
 4. Lower LOAD (set the mode/start pins to the values the program expects at the same time). The CPU
    starts at address 0 about three clocks later.
 
@@ -76,6 +79,14 @@ longer does not write twice.
   the ROM can be loaded unchanged: the whole ROM image (162 words) is loaded in one piece by the tests
   (`FROM_RAM=1`, see `test/test.py`, `firmware_image`) and behaves identically.
 
+## Data memory
+
+The 8192 bytes of the shared data memory (a second SRAM macro, `src/xmem.v`) follow page 15: byte 8193 of the load
+is data byte 0, and so on. To load data, a host therefore sends all 16 pages (padded with `HALT`) and the schedule
+byte first; `tools/load_image.py --data FILE` builds such an image. Data that is not loaded is undefined after
+power-up (the memory has no reset), so a program should only read what it, or the host, wrote. A reset with LOAD held
+high keeps the data memory, like the program memory.
+
 ## Building an image
 
 ```
@@ -83,6 +94,8 @@ python3 tools/load_image.py build/image firmware/main.asm firmware/uart_tx.asm
 # -> build/image.bin (512 bytes, in transmission order) and build/image.hex (256 words)
 python3 tools/load_image.py build/big firmware/examples/big.asm
 # -> build/big.bin (1025 bytes: page 0, the schedule byte 0xE4, page 1) and build/big.hex (512 words)
+python3 tools/load_image.py --sched 0,1,0,1 --data contents.bin build/ee firmware/examples/spi_eeprom.asm
+# -> build/ee.bin: page 0, the schedule byte 0x44, pages 1..15 (HALT), then the bytes of contents.bin
 ```
 
 The testbench side of this protocol is `test/loader.py`. The whole directed test suite also runs with the

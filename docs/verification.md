@@ -37,6 +37,7 @@ the timing windows:
 | `test_big.py` | 2 | three protocols at the same time from a two-page image (`big.asm`, 380 words, `docs/examples-multi.md`): an SPI target in page 0 (every command and 40 random frames, every MISO bit against the reference model of `test_spi_target.py`, modes 0 and 3), the I2C target with 16 registers and the UART status line in page 1, all through the pins at once |
 | `test_multi.py` | 2 | three protocols at the same time from one image (`docs/examples-multi.md`): random I2C register traffic at 400 kHz and all 16 registers at 100 kHz on thread 2, while threads 0 and 1 drive a WS2812 strip and thread 3 sends UART lines; the LED waveform must be exactly the stand-alone program's, to the clock, and every UART frame on the 432-clock grid |
 | `test_swd_can_rtl.py` | 4 | the SWD host and the CAN receiver (`docs/examples-swd-can.md`) on pins only: the SWD power-up sequence against a debug-port model with WAIT answers and a wrong parity bit, nobody there, FAULT; CAN frames at 1 % off with jitter received and acknowledged in the ACK slot, a wrong CRC and an error flag not acknowledged, listen-only. The same and many more scenarios run on the instruction-set model in `test_swd_model.py` (34 tests, 8 firmware mutants) and `test_can_model.py` (42 tests, 10 firmware mutants), pure Python |
+| `test_spi_eeprom.py` | 2 | the 8 KB SPI EEPROM (`docs/examples-spi-eeprom.md`) with all 8192 bytes of the shared data memory loaded over the pins after the 16 program pages: READ at address 0, across the end of the memory and at random places, RDSR, WRITE before and after WREN (also across the end), the latch cleared by the end of a WRITE, WRDI, an unknown command, a WRITE cut off mid-byte, at 1 MHz; 30 random frames at 500 kHz; every byte against a reference model |
 | `test_isa_v2_rtl.py` | 21 | the ISA v2 instructions on the real chip: ALU with carry and borrow corner values, every branch condition taken and not taken, data memory (direct, X-indexed, wraparound, per thread), `JMPA` / `CALLA` / `RETL` lookup tables, wide pin access, the push-pull mode of the `uio` pads (`PPA`: driven high and low, the loader's pads never), undefined sub-opcodes as `NOP`, every kind of thread schedule (default, `0,1,0,2`, `0,1,0,1`, ... , an illegal one, none sent); a two-page program (`CALLF` there and `RET` back, `JMPF` both ways, `CALLA` / `RETL` / `JMPA` in page 1, `SPAWN` from page 1, the `PC` wrapping within page 1) clock for clock against the model with four schedules, and the loader taking page 1 after the schedule byte |
 
 ## 2. Random programs against an independent model
@@ -50,16 +51,20 @@ instruction or branch outcome was never exercised across the seeds.
 The model and the generator cover instruction set version 2 (about one program in five is version 1 only) and, in
 the loaded-program runs, a random thread schedule: mostly legal ones including the fast ones, and about one in
 eight deliberately illegal, where the chip must fall back to the default. The comparison includes all 64 bytes
-of data memory. 129 coverage counters (every instruction, both outcomes of every branch, carry and borrow set and
-clear, memory wraparound, ...) must all be hit across the seeds, otherwise the run fails.
+of private data memory and every thread's pointer into the shared data memory on every edge; the shared 8 KB itself
+(the SRAM macro's simulation model, set to zero through the simulator first, as the model starts) is compared byte for
+byte at the end of every run, and every load from it is checked on the next edge through `A`. 147 coverage counters
+(every instruction, both outcomes of every branch, carry and borrow set and clear, memory wraparound, both byte lanes
+of the shared memory, its pointer and address wrapping at 8 KB, ...) must all be hit across the seeds, otherwise the
+run fails.
 
-Latest runs on the final design: 100 of 100 seeds match with the program in the ROM, and 100 of 100 match with
-each program loaded into the program memory over the pins with its own schedule. In the loaded runs every random
+Latest runs on the final design (with the shared data memory): 100 of 100 seeds match with the program in the ROM,
+and 80 of 80 match with each program loaded into the program memory over the pins with its own schedule. In the loaded runs every random
 program has random code in other pages too: 2 or 3 pages, and every eighth seed all 16 (up to 4096 words, so every
 bit of the page number is used), with a fixed header that sends thread 0 to page 1 and to the last page and back, so
 `JMPF` / `CALLF` in both directions, returns across pages and `SPAWN` from page 1 are all required counters; in the
 ROM (one page, where every page is page 0 again) the program is at most 256 words. The RTL reads the program from
-the SRAM macro's simulation model (from the PDK). The model itself has 496 pure-Python
+the SRAM macro's simulation model (from the PDK). The model itself has 503 pure-Python
 tests with hand-derived expected values; 17 deliberate
 mutations of the model (borrow polarity, rotate carry, memory wraparound, fetch slot, memory sharing, ...) were
 each caught.
@@ -101,9 +106,13 @@ only change is a set of observation ports compiled in under `ifdef FORMAL`, so t
 - **Thread isolation** (`formal/isolation.v`), for each of the four threads: two copies of the CPU receive the
   same pins and have the same program memory, and thread T starts in the same state in both, but the other
   three threads start in arbitrary, different states. The proof is that thread T then stays identical in both
-  copies forever, including the clock cycle in which each of its instructions executes. The two excluded
-  interaction points are the channel (thread T does not execute SEND or RECV) and SPAWN (no other thread
-  spawns T); everything else the other threads can do is covered. Thread T's 16 bytes of data memory are
+  copies forever, including the clock cycle in which each of its instructions executes. The excluded
+  interaction points are the channel (thread T does not execute SEND or RECV), loads from the shared data memory
+  (thread T does not execute `XLD`: the other threads write that memory, and its output is an arbitrary, different
+  value in each copy) and SPAWN (no other thread spawns T); everything else the other threads can do is covered,
+  including their own `XLD` / `XST`, which never make thread T wait. Thread T's pointer into the shared memory is
+  part of the compared state. (The harnesses were updated for the shared memory and a fourth broken CPU added below;
+  like the other proofs since `PPA`, they have not been run to completion on this version, for lack of memory.) Thread T's 16 bytes of data memory are
   part of the compared state, and the schedule is an arbitrary legal table shared by both copies. Result: proved for
   all four threads (base case and induction step both pass; the relation is preserved by every clock step, so
   the induction depth is 2) on the CPU before the push-pull mode (`PPA`). **Not yet re-proved since `PPA` was
@@ -111,10 +120,11 @@ only change is a set of observation ports compiled in under `ifdef FORMAL`, so t
   or on a GitHub-hosted runner. `PPA` only adds an output register shared by all threads (like the pins it drives,
   which the proof already treats as shared), and the random differential test (section 2) covers it; the proof can
   be rerun with `DEPTH=2 formal/run.sh iso0` (to `iso3`) on a machine with more memory.
-- **The proofs can fail:** `formal/run.sh mutant` runs them against three deliberately broken CPUs: (1) a thread's
+- **The proofs can fail:** `formal/run.sh mutant` runs them against deliberately broken CPUs: (1) a thread's
   shift result depends on the next thread's program counter, (2) a memory load reads the next thread's data memory
   (both against the isolation proof, all four threads), (3) the program-counter forwarding path is removed (against
-  the pipeline invariants). All nine runs report a counterexample. Before this check existed the isolation proof
+  the pipeline invariants). All nine runs report a counterexample. (4), added with the shared memory, makes a thread
+  use the next thread's shared-memory pointer; it has not been run yet. Before this check existed the isolation proof
   was found to be vacuous (the program memory had been folded into a constant ROM), which is why the check is
   kept.
 
@@ -161,5 +171,6 @@ CPU, so it is not part of the gate-level run.
   that maps to the FPGA's block RAM was not made.
 - The protocol models in the testbenches are written by the same author as the firmware. They are checked
   against the published timing parameters, but not against a physical device.
-- Isolation is proved with the channel and SPAWN excluded for the thread under test. Threads that do use the
-  channel interact through it by design; that behaviour is covered by the directed and random tests instead.
+- Isolation is proved with the channel, loads from the shared data memory and SPAWN excluded for the thread under
+  test. Threads that do use the channel or the shared memory interact through them by design; that behaviour is
+  covered by the directed and random tests instead.

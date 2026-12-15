@@ -25,6 +25,7 @@ executions by the static analyzer (`firmware/timing/*.timing`, `docs/timing-anal
 | `firmware/examples/usb_ls_host.asm` | Low-speed USB host: bus reset, keep-alives, SETUP + DATA0 GET_DESCRIPTOR(device), then the device's handshake; drives D+ / D- with the push-pull mode (`PPA`), schedule `0,1,0,1` | 217 | `docs/usb-low-speed.md` | `test_usb_ls_host_model.py`, `test_usb_ls_host_rtl.py` |
 | `firmware/examples/multi.asm` | Three protocols at the same time: WS2812 driver (threads 0, 1), I2C target with 16 registers (thread 2), UART status line (thread 3) | 212 | `docs/examples-multi.md` | `test_multi.py` |
 | `firmware/examples/big.asm` | Three protocols at the same time from both pages of the program memory: SPI target (threads 0, 1, page 0), I2C target with 16 registers (thread 2, page 1), UART status line on `uo[1]` (thread 3, page 1) | 379 | `docs/examples-multi.md` | `test_big.py` |
+| `firmware/examples/spi_eeprom.asm` | 8 KB SPI EEPROM (25LC640-like: READ, WRITE, WREN, WRDI, RDSR) with its contents in the shared data memory, loaded with the program; up to 1 MHz, schedule `0,1,0,1` | 82 | `docs/examples-spi-eeprom.md` | `test_spi_eeprom.py` |
 | `firmware/examples/uart_rx.asm` | UART receiver | 29 | `docs/loading.md` | `test_example_uart_receiver` in `test.py` |
 
 Two of these are controller roles that the ROM already had (SPI, I2C master); the I2C and SPI targets show
