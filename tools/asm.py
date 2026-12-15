@@ -5,7 +5,7 @@ Usage: asm.py OUT.v IN1.asm [IN2.asm ...]   (see tools/build_rom.sh)
 
 Syntax: one instruction per line, `;` starts a comment, `label:` defines a label.
 Numbers are decimal or 0x-hex. See docs/isa.md for the instruction set (version 2: ALU, conditional
-branches, data memory, JMPA/CALLA/RETL, wide pin ops, JMPF/CALLF).
+branches, data memory, JMPA/CALLA/RETL, wide pin ops, JMPF/CALLF, the shared data memory XLD/XST/...).
 
 Pages: the loadable program memory has 16 pages of 256 words (4096 words). `.page N` on a line of its own
 starts page N (address 256 * N; the rest of the page before is filled with HALT; pages go forward). Every address field is 8 bits and a
@@ -90,6 +90,19 @@ OPS = {
     "OUTA": (0xB, []),                      # output pins = A
     "ODRVA": (0xB, []),                     # open-drain pads = A (0 pulls low, 1 releases)
     "PPA":   (0xB, []),                     # push-pull mode of the uio pads = A (pads 4, 5 never)
+    # shared 8 KB data memory (opcode 0xB, functions 6..10): every thread has a 13-bit pointer DP
+    "XLD":   (0xB, []),                     # A = XMEM[DP]
+    "XLDI":  (0xB, []),                     # A = XMEM[DP]; DP += 1
+    "XLDX":  (0xB, []),                     # A = XMEM[DP + X]
+    "XLDXI": (0xB, []),                     # A = XMEM[DP + X]; DP += 1
+    "XST":   (0xB, []),                     # XMEM[DP] = A
+    "XSTI":  (0xB, []),                     # XMEM[DP] = A; DP += 1
+    "XSTX":  (0xB, []),                     # XMEM[DP + X] = A
+    "XSTXI": (0xB, []),                     # XMEM[DP + X] = A; DP += 1
+    "XPTR":  (0xB, []),                     # DP = {X[4:0], A}
+    "XADV":  (0xB, ["imm8"]),               # DP += imm8
+    "XPL":   (0xB, []),                     # A = DP[7:0]
+    "XPH":   (0xB, []),                     # A = DP[12:8]
     # data memory and computed jumps (extended family)
     "LDM":  (0xF, ["off"]),                 # A = MEM[off]
     "STM":  (0xF, ["off"]),                 # MEM[off] = A
@@ -111,6 +124,11 @@ X_IMM = {"LDX": 0, "XADD": 1, "XCMP": 2}
 WIDE_PIN = {"IN": 0, "INH": 1, "OUTA": 2, "ODRVA": 3, "PPA": 4}
 # data memory: extended sub-opcode 0xC, bit 7 = store, bit 6 = X-indexed, bits 3:0 = offset
 MEM_OPS = {"LDM": 0x00, "LDMX": 0x40, "STM": 0x80, "STMX": 0xC0}
+# shared data memory: the whole word below bits 7:0 (bit 1 = DP + X, bit 0 = DP += 1 afterwards)
+XMEM_OPS = {"XLD": 0x600, "XLDI": 0x601, "XLDX": 0x602, "XLDXI": 0x603,
+            "XST": 0x700, "XSTI": 0x701, "XSTX": 0x702, "XSTXI": 0x703,
+            "XPTR": 0x800, "XPL": 0xA00, "XPH": 0xA01}
+XMEM_BYTES = 8192
 
 
 ADDR_OPERANDS = ("addr",)
@@ -161,6 +179,11 @@ def encode(mn, args, labels, lineno, here=0):
         w |= (X_IMM[mn] << 8) | v["imm8"]
     elif mn in ("INH", "OUTA", "ODRVA", "PPA"):
         w |= WIDE_PIN[mn] << 8
+    elif mn in XMEM_OPS:
+        w |= XMEM_OPS[mn]
+    elif mn == "XADV":
+        rng("imm8", 255)
+        w |= 0x900 | v["imm8"]
     elif mn in ("JMPF", "CALLF"):
         rng("page", PAGES - 1)
         w |= (0x5 << 8) | ((1 if mn == "CALLF" else 0) << 4) | v["page"]

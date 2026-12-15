@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a program image for the chip's loadable program memory.
 
-Usage: load_image.py [--sched A,B,C,D] OUT_PREFIX IN1.asm [IN2.asm ...]
+Usage: load_image.py [--sched A,B,C,D] [--data FILE] OUT_PREFIX IN1.asm [IN2.asm ...]
 
 Assembles the sources like tools/asm.py (labels are global across files), checks that the
 program fits in the program memory (16 pages of 256 words), pads every page up to its last one with HALT,
@@ -9,7 +9,9 @@ and writes
   OUT_PREFIX.bin   512 bytes of page 0, in the order the chip expects them (low byte of each word first);
                    with --sched, or when the program has more than one page, a 513th byte follows: the
                    thread schedule (thread owning slot 0,1,2,3; the default 0,1,2,3 if --sched is not given);
-                   then 512 bytes for each further page (1, 2, ...) up to the program's last one
+                   then 512 bytes for each further page (1, 2, ...) up to the program's last one;
+                   with --data, the program is padded to all 16 pages and the bytes of FILE (up to 8192) follow:
+                   they go into the shared data memory from address 0
   OUT_PREFIX.hex   256 (or 512) lines of 16-bit hex words, for $readmemh and for inspection
 See docs/loading.md for how to send the bytes to the chip.
 """
@@ -55,21 +57,30 @@ def sched_byte(text):
 
 def main():
     args = sys.argv[1:]
-    sched = None
-    if len(args) >= 2 and args[0] == "--sched":
-        sched, args = sched_byte(args[1]), args[2:]
+    sched, data = None, None
+    while len(args) >= 2 and args[0] in ("--sched", "--data"):
+        if args[0] == "--sched":
+            sched = sched_byte(args[1])
+        else:
+            data = Path(args[1]).read_bytes()
+            if len(data) > 8192:
+                raise SystemExit(f"--data: {len(data)} bytes; the data memory holds 8192")
+        args = args[2:]
     if len(args) < 2:
         raise SystemExit(__doc__)
     prefix, srcs = args[0], args[1:]
     words = build_image(srcs)
+    if data is not None:
+        words += [HALT_WORD] * (RAM_WORDS - len(words))   # the data bytes follow the 16th page
     if len(words) > PAGE_WORDS and sched is None:
         sched = DEFAULT_SCHED          # page 1 is loaded after the schedule byte
-    data = image_bytes(words[:PAGE_WORDS]) + (bytes([sched]) if sched is not None else b"")
-    data += image_bytes(words[PAGE_WORDS:])
-    Path(prefix + ".bin").write_bytes(data)
+    out = image_bytes(words[:PAGE_WORDS]) + (bytes([sched]) if sched is not None else b"")
+    out += image_bytes(words[PAGE_WORDS:]) + (data or b"")
+    Path(prefix + ".bin").write_bytes(out)
     Path(prefix + ".hex").write_text("".join(f"{w:04x}\n" for w in words))
     used = sum(1 for w in words if w != HALT_WORD)
     extra = f", schedule byte {sched:#04x}" if sched is not None else ""
+    extra += f", {len(data)} data bytes" if data is not None else ""
     print(f"image: {used} of {len(words)} words used{extra} -> {prefix}.bin, {prefix}.hex")
 
 

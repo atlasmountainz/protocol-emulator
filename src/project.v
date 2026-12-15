@@ -15,9 +15,10 @@
 //
 // Loading a program (see docs/loading.md): raise uio[5] (LOAD), then for every byte put it on
 // ui[7:0] and pulse uio[4] (STROBE) high and low, low byte of each 16-bit word first: 512 bytes of
-// page 0, then (optionally) the schedule byte, then (optionally) 512 bytes for each of pages 1, 2, ... 15. Lower LOAD
-// when done and the CPU starts at address 0 of the loaded program. While LOAD is high the CPU is
-// held in reset. Without LOAD after reset the CPU runs the built-in ROM firmware.
+// page 0, then (optionally) the schedule byte, then (optionally) 512 bytes for each of pages 1, 2, ... 15, then
+// (optionally) up to 8192 bytes for the shared data memory. Lower LOAD when done and the CPU starts at address 0 of the
+// loaded program. While LOAD is high the CPU is held in reset. Without LOAD after reset the CPU runs the built-in ROM
+// firmware. The data memory (8 KB, a second SRAM macro) works with the ROM firmware and with a loaded program.
 module tt_um_atlasmountainz_protocol_emulator (
     input  wire [7:0] ui_in,    // Dedicated inputs
     output wire [7:0] uo_out,   // Dedicated outputs
@@ -57,13 +58,16 @@ module tt_um_atlasmountainz_protocol_emulator (
   reg  [9:0] ld_ptr;                // byte index in the page: bit 0 selects low/high byte; in page 0,
                                     // 512 = the schedule byte
   reg  [3:0] ld_pg;                 // page being loaded: 1 after the schedule byte, then 2, 3, ...
-  reg        ld_done;               // all 16 pages written: further bytes are ignored
+  reg        ld_done;               // all 16 pages written: further bytes go to the data memory
+  reg [12:0] ld_dptr;               // next data-memory byte
+  reg        ld_dfull;              // all 8192 data bytes written: further bytes are ignored
   reg  [7:0] ld_lo;
   reg        use_ram;               // set once LOAD has been seen since reset
 
   wire wr_pulse = load_en & strobe & ~strobe_d;   // one pulse per STROBE rising edge
   wire ram_we   = wr_pulse & ld_ptr[0] & ~ld_ptr[9] & ~ld_done;
   wire sched_wr = wr_pulse & (ld_pg == 4'd0) & (ld_ptr == 10'd512);
+  wire data_we  = wr_pulse & ld_done & ~ld_dfull;
 
   always @(posedge clk) begin
     if (!rst_n) begin
@@ -71,6 +75,8 @@ module tt_um_atlasmountainz_protocol_emulator (
       ld_ptr   <= 10'd0;
       ld_pg    <= 4'd0;
       ld_done  <= 1'b0;
+      ld_dptr  <= 13'd0;
+      ld_dfull <= 1'b0;
       ld_lo    <= 8'd0;
       use_ram  <= 1'b0;
     end else begin
@@ -78,8 +84,13 @@ module tt_um_atlasmountainz_protocol_emulator (
       if (load_en) use_ram <= 1'b1;
       if (!load_en) begin
         ld_ptr  <= 10'd0;
-        ld_pg   <= 4'd0;
-        ld_done <= 1'b0;
+        ld_pg    <= 4'd0;
+        ld_done  <= 1'b0;
+        ld_dptr  <= 13'd0;
+        ld_dfull <= 1'b0;
+      end else if (data_we) begin    // after the 16 pages: the data memory, byte by byte
+        ld_dptr <= ld_dptr + 13'd1;
+        if (ld_dptr == 13'h1FFF) ld_dfull <= 1'b1;
       end else if (sched_wr) begin   // the schedule byte: page 1 follows
         ld_ptr <= 10'd0;
         ld_pg  <= 4'd1;
@@ -123,6 +134,20 @@ module tt_um_atlasmountainz_protocol_emulator (
 
   wire [15:0] instr = use_ram ? ram_data : rom_data;
 
+  // ---- Shared data memory (8 KB): the CPU's XLD / XST, or the loader while LOAD is high (the CPU is in reset) ----
+  wire        cpu_xm_en, cpu_xm_we;
+  wire [12:0] cpu_xm_addr;
+  wire [7:0]  cpu_xm_wdata;
+  wire [15:0] xm_rdata;
+  xmem u_xmem (
+      .clk  (clk),
+      .en   (load_en ? data_we : cpu_xm_en),
+      .we   (load_en ? 1'b1 : cpu_xm_we),
+      .addr (load_en ? ld_dptr : cpu_xm_addr),
+      .wdata(load_en ? ld_byte : cpu_xm_wdata),
+      .rdata(xm_rdata)
+  );
+
   cpu u_cpu (
       .clk     (clk),
       .rst_n   (rst_n & ~load_en),
@@ -133,7 +158,12 @@ module tt_um_atlasmountainz_protocol_emulator (
       .od_pp   (od_pp),
       .rom_addr(rom_addr),
       .fetch_next(fetch_next),
-      .rom_data(instr)
+      .rom_data(instr),
+      .xm_en   (cpu_xm_en),
+      .xm_we   (cpu_xm_we),
+      .xm_addr (cpu_xm_addr),
+      .xm_wdata(cpu_xm_wdata),
+      .xm_rdata(xm_rdata)
   );
 
   // The ROM has one page: it is read with the PC alone (every page reads the same ROM words in ROM mode).

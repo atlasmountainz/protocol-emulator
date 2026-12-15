@@ -48,9 +48,11 @@ module pipeline (
   wire [15:0] ir;
   wire [1:0]  slot, ethr;
   wire        ev, mbf;
+  (* anyseq *) wire [15:0] xr;       // the shared data memory's output (not part of these invariants)
 
   cpu dut (.clk(clk), .rst_n(rst_n), .sched(sched), .pins_in(pins_in), .pins_out(po), .od_pull(od), .od_pp(),
            .rom_addr(rom_addr), .fetch_next(), .rom_data(rom_data),
+           .xm_en(), .xm_we(), .xm_addr(), .xm_wdata(), .xm_rdata(xr), .f_dp(),
            .f_pc(pc), .f_a(a), .f_x(x), .f_c(c), .f_act(act), .f_wait(wt), .f_sp(sp),
            .f_fa(fa), .f_pg(pg), .f_stack(stack), .f_mem(mem), .f_ir(ir), .f_slot(slot), .f_ethr(ethr),
            .f_evalid(ev), .f_mb_full(mbf));

@@ -6,7 +6,10 @@ RAM mode PROG_SCHED, see below).
 
 Compared after every clock edge: pc, page, A, X, C, WAIT counter, running flag and return-stack pointer of
 every thread, the output pins, the open-drain pulls, the channel, and the 4 x 16 bytes of data memory
-(cpu.dmem_q, a packed 512-bit register: byte i of thread t is bits [8*(16*t+i) +: 8]).
+(cpu.dmem_q, a packed 512-bit register: byte i of thread t is bits [8*(16*t+i) +: 8]), and every thread's pointer
+into the shared 8 KB data memory. The shared data memory (an SRAM macro: its simulation model's array) is set to
+zero through the simulator before the run (on the chip its contents are undefined until written) and compared
+byte for byte with the model's at the end; loads are checked on every edge through A.
 
 In RAM mode (LOAD_RAM=1) the program (both pages) is loaded over the pins together with a thread schedule
 (byte 512, between page 0 and the others, see docs/loading.md): PROG_SCHED="a,b,c,d" (slot 0 first), default gen_schedule(PROG_SEED). About one in
@@ -51,6 +54,9 @@ async def test_random_program(dut):
 
     cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())
     cpu = dut.user_project.u_cpu
+    xarr = dut.user_project.u_xmem.u_sram.i_SRAM_1P_behavioral_bm_bist.memory
+    for i in range(4096):
+        xarr[i].value = 0
     dut._log.info(f"seed {seed}: loaded schedule {sched}, effective {tuple(model.sched)}")
 
     # Reset (the model resets with it)
@@ -106,7 +112,8 @@ async def test_random_program(dut):
                     (int(cpu.c_q.value) >> th) & 1,
                     (int(cpu.wait_q.value) >> (12 * th)) & 0xFFF,
                     (int(cpu.act_q.value) >> th) & 1,
-                    (int(cpu.sp_q.value) >> (2 * th)) & 3]
+                    (int(cpu.sp_q.value) >> (2 * th)) & 3,
+                    (int(cpu.dp_q.value) >> (13 * th)) & 0x1FFF]
         got += [int(dut.uo_out.value), int(dut.uio_oe.value), int(dut.uio_out.value), int(cpu.mb.value),
                 int(cpu.mb_full.value)]
         dmem = int(cpu.dmem_q.value)
@@ -120,6 +127,15 @@ async def test_random_program(dut):
             mismatches += 1
             if mismatches >= 3:
                 break
+
+    if not mismatches:
+        await Timer(30, unit="ns")             # a store started at the last edge is in the array by now
+        for i in range(4096):
+            word = int(xarr[i].value)
+            exp = model.xmem[2 * i] | (model.xmem[2 * i + 1] << 8)
+            if word != exp and mismatches < 3:
+                dut._log.error(f"seed {seed}: data memory word {i}: rtl={word:#06x} model={exp:#06x}")
+                mismatches += 1
 
     Path(os.environ.get("COV_OUT", f"cov_{seed}.json")).write_text(json.dumps(model.cov))
     assert mismatches == 0, f"seed {seed}: RTL and model diverged"

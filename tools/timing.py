@@ -215,7 +215,7 @@ def successors(st, w, thread, nonblocking):
             return [(nxt(npc=imm_a), 1, ()), (nxt(), 1, ())]
         nx = (x - 1) & 0xFF
         return [(nxt(npc=imm_a, x=nx), 1, ())] if x != 1 else [(nxt(x=nx), 1, ())]
-    if op == 0xB:                                           # IN INH OUTA ODRVA
+    if op == 0xB:                                           # IN INH OUTA ODRVA PPA JMPF, shared memory
         if ext in (0, 1):
             return [(nxt(a=None), 1, ())]
         if ext == 2:
@@ -233,7 +233,9 @@ def successors(st, w, thread, nonblocking):
                 ns[sp] = pcn
                 return [(nxt(npc=tgt, sp=(sp + 1) & 3, stk=tuple(ns)), 1, ())]
             return [(nxt(npc=tgt), 1, ())]
-        return [(nxt(), 1, ())]
+        if ext in (6, 10):                                  # XLD*, XPL / XPH: A from the shared memory / DP
+            return [(nxt(a=None), 1, ())]
+        return [(nxt(), 1, ())]                             # XST*, XPTR, XADV (DP is not tracked)
     if op == 0xC:                                           # SHL
         if ext == 0:
             return [(nxt(a=None if a is None else (a << 1) & 0xFF, c=bit(a, 7)), 1, ())]

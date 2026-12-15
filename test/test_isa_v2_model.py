@@ -479,7 +479,7 @@ def test_undefined_branch_condition_never_branches(word):
     assert (m.a[0], m.x[0], m.pins_out) == (0x55, 0x66, 0x77)
 
 
-@pytest.mark.parametrize("word", [0x6900, 0x69FF, 0x6F12, 0x9300, 0x9377, 0x9F01, 0xB600, 0xB6FF, 0xBF00,
+@pytest.mark.parametrize("word", [0x6900, 0x69FF, 0x6F12, 0x9300, 0x9377, 0x9F01, 0xBB00, 0xBBFF, 0xBF00,
                                   0xFE00, 0xFE12, 0xFF00, 0xFFFF])
 def test_undefined_subopcodes_are_nop(word):
     m = run("LDA 0x55\nLDX 0x66\nLDA 0\nSUB 1\nNOP\nOUT 0x77\nHALT", raw={4: word})
@@ -789,10 +789,10 @@ def test_two_threads_count_independently_on_a_fast_schedule():
 # ----------------------------------------------------------------------------------------------
 
 def test_state_vector_layout():
-    assert len(STATE_NAMES) == 4 * 8 + 5 + 64
-    assert STATE_NAMES[:3] == ("pc0", "pg0", "a0")
-    assert STATE_NAMES[32:37] == ("pins_out", "uio_oe", "uio_out", "mb", "mb_full")
-    assert STATE_NAMES[37] == "mem0_0" and STATE_NAMES[37 + 16 + 5] == "mem1_5" and STATE_NAMES[-1] == "mem3_15"
+    assert len(STATE_NAMES) == 4 * 9 + 5 + 64
+    assert STATE_NAMES[:3] == ("pc0", "pg0", "a0") and STATE_NAMES[8] == "dp0"
+    assert STATE_NAMES[36:41] == ("pins_out", "uio_oe", "uio_out", "mb", "mb_full")
+    assert STATE_NAMES[41] == "mem0_0" and STATE_NAMES[41 + 16 + 5] == "mem1_5" and STATE_NAMES[-1] == "mem3_15"
     m = run("LDA 0x31\nSTM 5\nSPAWN 2, 4\nHALT\nLDA 0x42\nSTM 9\nHALT")
     st = dict(zip(STATE_NAMES, m.state()))
     assert st["mem0_5"] == 0x31 and st["mem2_9"] == 0x42 and st["mem1_5"] == 0 and st["mem3_9"] == 0
@@ -1040,8 +1040,8 @@ def test_one_page_rom_mirrors_page_0():
     assert ram.pins_out == 0x01 and ram.act[0] == 0          # unloaded page 1 reads as HALT here
 
 
-def test_wide_op_6_to_15_are_still_nop():
-    for word in (0xB600, 0xB7FF, 0xBF00):
+def test_wide_op_11_to_15_are_still_nop():
+    for word in (0xBB00, 0xBCFF, 0xBF00):
         m = run("LDA 0x55\nNOP\nOUT 0x77\nHALT", raw={1: word})
         assert (m.a[0], m.pg[0], m.pc[0], m.pins_out) == (0x55, 0, 3, 0x77)
 
@@ -1081,3 +1081,117 @@ def test_sixteen_pages():
         asm.assemble(".page 16\nNOP")
     with pytest.raises(SystemExit):
         asm.assemble("CALLF 16")
+
+
+# ----------------------------------------------------------------------------------------------
+# the shared 8 KB data memory (XLD / XST / XPTR / XADV / XPL / XPH)
+# ----------------------------------------------------------------------------------------------
+
+def test_xmem_encodings():
+    words = words_of("XLD\nXLDI\nXLDX\nXLDXI\nXST\nXSTI\nXSTX\nXSTXI\nXPTR\nXADV 0x2C\nXPL\nXPH")
+    assert words == [0xB600, 0xB601, 0xB602, 0xB603, 0xB700, 0xB701, 0xB702, 0xB703, 0xB800, 0xB92C, 0xBA00,
+                     0xBA01]
+
+
+def test_xmem_pointer_loads_and_stores():
+    src = """
+        LDA 0x34
+        LDX 0xF2          ; XPTR takes X[4:0] = 0x12: DP = 0x1234
+        XPTR
+        XPL
+        STM 0             ; 0x34
+        XPH
+        STM 1             ; 0x12
+        LDA 0xAB
+        XSTI              ; [0x1234] = 0xAB, DP = 0x1235
+        LDA 0xCD
+        XST               ; [0x1235] = 0xCD
+        XADV 0xFF         ; DP = 0x1334
+        XPL
+        STM 2             ; 0x34
+        XPH
+        STM 3             ; 0x13
+        LDA 0x34
+        LDX 0x12
+        XPTR              ; back to 0x1234
+        XLDI
+        STM 4             ; 0xAB
+        XLD
+        STM 5             ; 0xCD (DP = 0x1235)
+        LDX 0xFF
+        XADV 0
+        LDA 0x77
+        XSTXI             ; [0x1235 + 0xFF = 0x1334] = 0x77, DP = 0x1236
+        XPL
+        STM 6             ; 0x36
+        HALT
+    """
+    m = run(src)
+    assert m.mem[0][:7] == [0x34, 0x12, 0x34, 0x13, 0xAB, 0xCD, 0x36]
+    assert (m.xmem[0x1234], m.xmem[0x1235], m.xmem[0x1334]) == (0xAB, 0xCD, 0x77)
+    assert m.dp[0] == 0x1236
+
+
+def test_xmem_wraps_at_8k_and_x_index():
+    src = """
+        LDA 0xFF
+        LDX 0x1F
+        XPTR              ; DP = 0x1FFF
+        LDA 0x5A
+        XSTI              ; [0x1FFF] = 0x5A, DP wraps to 0
+        XPH
+        STM 0             ; 0
+        LDA 0xFF
+        LDX 0x1F
+        XPTR              ; DP = 0x1FFF again
+        LDX 2
+        LDA 0xA5
+        XSTX              ; [0x1FFF + 2 = 0x0001] = 0xA5
+        LDX 0
+        XLD
+        STM 1             ; 0x5A
+        HALT
+    """
+    m = run(src)
+    assert (m.xmem[0x1FFF], m.xmem[0x0001], m.mem[0][0], m.mem[0][1]) == (0x5A, 0xA5, 0, 0x5A)
+
+
+def test_xmem_is_shared_and_spawn_clears_dp():
+    src = """
+        LDA 0x00
+        LDX 0x08
+        XPTR              ; thread 0: DP = 0x0800
+        LDA 0x42
+        XST
+        SPAWN 1 t1
+        HALT
+    t1: LDA 0x00
+        LDX 0x08
+        XPTR
+        XLD               ; thread 1 reads thread 0's byte
+        OUTA
+        HALT
+    """
+    m = run(src)
+    assert m.pins_out == 0x42 and m.dp[1] == 0x0800 and m.dp[0] == 0x0800
+    m2 = run("LDA 9\nLDX 1\nXPTR\nSPAWN 0 again\nagain: XPL\nOUTA\nHALT")
+    assert m2.pins_out == 0x00                       # SPAWN (here of itself) clears DP
+
+
+def test_xmem_initial_contents_and_reset():
+    m = Model(words_of("XLDI\nSTM 0\nXLD\nSTM 1\nHALT"), DEFAULT, xmem=b"\x11\x22")
+    m.run(40)
+    assert m.mem[0][:2] == [0x11, 0x22]
+    m.reset()
+    assert m.xmem[:2] == b"\x11\x22" and m.dp == [0, 0, 0, 0]   # an SRAM: reset does not clear it
+
+
+def test_load_image_data(tmp_path):
+    import subprocess
+    (tmp_path / "p.asm").write_text("OUT 1\nHALT")
+    (tmp_path / "d.bin").write_bytes(bytes([7, 8, 9]))
+    subprocess.run([sys.executable, str(ROOT / "tools" / "load_image.py"), "--data", str(tmp_path / "d.bin"),
+                    str(tmp_path / "o"), str(tmp_path / "p.asm")], check=True, capture_output=True)
+    data = (tmp_path / "o.bin").read_bytes()
+    assert len(data) == 512 + 1 + 15 * 512 + 3              # page 0, the schedule byte, pages 1..15, the data
+    assert data[512] == 0xE4 and data[-3:] == bytes([7, 8, 9]) and data[513:515] == bytes([0x00, 0xF0])

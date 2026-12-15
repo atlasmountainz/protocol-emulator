@@ -1,4 +1,5 @@
-# Power grid for the protocol emulator, with the program memory in an IHP SRAM macro (RM_IHPSG13_1P_4096x16).
+# Power grid for the protocol emulator, with two IHP SRAM macros (RM_IHPSG13_1P_4096x16): the program memory and the
+# shared data memory, side by side at the same height.
 #
 # On CMOS5L the tile's power grid is vertical Metal4 stripes (TopMetal1 above them is the Tiny Tapeout top level's),
 # and the SRAM's power pins are vertical Metal4 bars on an 11.24 um grid (VDDARRAY!, VDD!, VSS!), with Metal4
@@ -6,15 +7,15 @@
 # 0.67 um apart on that grid, the middle is irregular, and VDD! / VDDARRAY! share columns with a gap between them).
 # So, after pdngen has made the ordinary grid (stdcell stripes and rails, as LibreLane's default pdn_cfg.tcl does,
 # without its per-macro grid), sram_power below:
-#   1. removes the grid's Metal4 shapes (and their vias and pins) over the macro and over the channel above it; the
-#      stripe pieces below the macro stay, as wires without pins (power pins must reach the tile's top edge);
-#   2. lays two horizontal Metal3 straps in that channel (VPWR, then VGND), between two rows of rails, long enough
-#      reaching 160 um either side of the macro (or to the core edge), with Via3 arrays to every grid stripe of the
-#      same net they cross;
-#   3. extends every power bar that reaches the macro's top edge up across both straps (Metal4), with Via3 arrays
+#   1. removes the grid's Metal4 shapes (and their vias and pins) over each macro and over the channel above it; the
+#      stripe pieces below a macro stay, as wires without pins (power pins must reach the tile's top edge);
+#   2. lays two horizontal Metal3 straps in that channel (VPWR, then VGND), across both macros and reaching 160 um
+#      beyond them on either side (or to the core edge), with Via3 arrays to every grid stripe of the same net they
+#      cross;
+#   3. extends every power bar that reaches a macro's top edge up across both straps (Metal4), with Via3 arrays
 #      where bar and strap are the same net (VDD! and VDDARRAY! -> VPWR, VSS! -> VGND).
-# The macro is placed in orientation N (src/config.json) so its bars run vertically and their top ends face the
-# channel; its signal pins are on its bottom edge.
+# The macros are placed in orientation N (src/config.json), with their tops at the same height, so their bars run
+# vertically and their top ends face the channel; their signal pins are on their bottom edges.
 #
 # Based on LibreLane's scripts/openroad/common/pdn_cfg.tcl (Apache 2.0, Copyright 2025 LibreLane Contributors,
 # adapted from OpenLane, Copyright 2020-2022 Efabless Corporation).
@@ -85,7 +86,7 @@ if { $::env(PDN_ENABLE_RAILS) == 1 } {
 # ------------------------------------------------------------------------------------------------ the SRAM's power
 
 namespace eval sram_power {
-    variable inst_name "u_pmem.u_sram"
+    variable inst_names {u_pmem.u_sram u_xmem.u_sram}
     variable dbu 1000
 
     proc um {v} { variable dbu; return [expr {int(round($v * $dbu))}] }
@@ -107,8 +108,18 @@ namespace eval sram_power {
         return $n
     }
 
+    # index of the first region (a list of {x1 y1 x2 y2}) that the box overlaps, or -1
+    proc region_of {regions x1 y1 x2 y2} {
+        set i 0
+        foreach r $regions {
+            if { [overlaps $x1 $y1 $x2 $y2 {*}$r] } { return $i }
+            incr i
+        }
+        return -1
+    }
+
     proc run {} {
-        variable inst_name
+        variable inst_names
         variable dbu
         set block [ord::get_db_block]
         set tech [ord::get_db_tech]
@@ -116,17 +127,28 @@ namespace eval sram_power {
         set m3 [$tech findLayer Metal3]
         set m4 [$tech findLayer Metal4]
         set via [$tech findVia Via3_XX]
-        set inst [$block findInst $inst_name]
-        if { $inst == "NULL" } { puts "\[ERROR\] sram_power: no instance $inst_name"; exit 1 }
-        set bb [$inst getBBox]
-        set mx1 [$bb xMin]; set my1 [$bb yMin]; set mx2 [$bb xMax]; set my2 [$bb yMax]
         set core [$block getCoreArea]
         set cx1 [$core xMin]; set cy1 [$core yMin]; set cx2 [$core xMax]; set cy2 [$core yMax]
-        puts "sram_power: macro [$inst getOrient] at ($mx1 $my1)-($mx2 $my2), core ($cx1 $cy1)-($cx2 $cy2), dbu $dbu"
 
-        # the region the ordinary grid leaves to us: over the macro and the channel above it
-        set rx1 [expr {$mx1 - [um 0.6]}]; set ry1 [expr {$my1 - [um 0.6]}]
-        set rx2 [expr {$mx2 + [um 0.6]}]; set ry2 [expr {$cy2 + [um 2]}]
+        # the regions the ordinary grid leaves to us: over each macro and the channel above it
+        set insts {}
+        set regions {}
+        set my2 ""
+        set all_x1 $cx2; set all_x2 $cx1
+        foreach name $inst_names {
+            set inst [$block findInst $name]
+            if { $inst == "NULL" } { puts "\[ERROR\] sram_power: no instance $name"; exit 1 }
+            if { [$inst getOrient] != "R0" } { puts "\[ERROR\] sram_power: $name must be in orientation N"; exit 1 }
+            set bb [$inst getBBox]
+            puts "sram_power: $name at ([$bb xMin] [$bb yMin])-([$bb xMax] [$bb yMax]), core ($cx1 $cy1)-($cx2 $cy2), dbu $dbu"
+            if { $my2 != "" && [$bb yMax] != $my2 } { puts "\[ERROR\] sram_power: the macros' tops must line up"; exit 1 }
+            set my2 [$bb yMax]
+            lappend insts $inst
+            lappend regions [list [expr {[$bb xMin] - [um 0.6]}] [expr {[$bb yMin] - [um 0.6]}] \
+                                  [expr {[$bb xMax] + [um 0.6]}] [expr {$cy2 + [um 2]}]]
+            set all_x1 [expr {min($all_x1, [$bb xMin])}]
+            set all_x2 [expr {max($all_x2, [$bb xMax])}]
+        }
 
         # rails: the row boundaries above the macro (rails are centred on them)
         set row_h [um 3.78]
@@ -140,8 +162,8 @@ namespace eval sram_power {
         set ext_top [expr {$vg_y2 + [um 0.6]}]
         puts "sram_power: rail at $rail1, VPWR strap $vp_y1..$vp_y2, VGND strap $vg_y1..$vg_y2"
 
-        set strap_x1 [expr {max($cx1, $mx1 - [um 160])}]
-        set strap_x2 [expr {min($cx2, $mx2 + [um 160])}]
+        set strap_x1 [expr {max($cx1, $all_x1 - [um 160])}]
+        set strap_x2 [expr {min($cx2, $all_x2 + [um 160])}]
 
         array set straps {}
         set removed 0; set kept 0; set vias 0
@@ -153,12 +175,14 @@ namespace eval sram_power {
                 foreach box [$sw getWires] {
                     if { $wtype == "" && ![$box isVia] } { set wtype [$box getWireShapeType] }
                     set x1 [$box xMin]; set y1 [$box yMin]; set x2 [$box xMax]; set y2 [$box yMax]
-                    if { ![overlaps $x1 $y1 $x2 $y2 $rx1 $ry1 $rx2 $ry2] } {
+                    set r [region_of $regions $x1 $y1 $x2 $y2]
+                    if { $r < 0 } {
                         if { ![$box isVia] && [$box getTechLayer] == $m4 } {
                             lappend stripes [list $x1 $y1 $x2 $y2]
                         }
                         continue
                     }
+                    set ry1 [lindex $regions $r 1]
                     if { ![$box isVia] && [$box getTechLayer] == $m4 && $y1 < $ry1 } {
                         odb::dbSBox_create $sw $m4 $x1 $y1 $x2 $ry1 [$box getWireShapeType]
                         incr kept
@@ -175,7 +199,7 @@ namespace eval sram_power {
                     set touched 0
                     foreach b [$bpin getBoxes] {
                         set x1 [$b xMin]; set y1 [$b yMin]; set x2 [$b xMax]; set y2 [$b yMax]
-                        if { [overlaps $x1 $y1 $x2 $y2 $rx1 $ry1 $rx2 $ry2] } {
+                        if { [region_of $regions $x1 $y1 $x2 $y2] >= 0 } {
                             # no pin on the piece left below the macro: Tiny Tapeout's power pins must reach the
                             # tile's top edge (the piece stays as wire, powered through the rails)
                             set touched 1
@@ -210,28 +234,31 @@ namespace eval sram_power {
             if { $crossed == 0 } { puts "\[ERROR\] sram_power: the $netname strap reaches no stripe"; exit 1 }
             set straps($netname) [list $sw $sy1 $sy2 $wtype]
         }
-        puts "sram_power: removed $removed grid shapes over the macro (kept $kept pieces below it)"
+        puts "sram_power: removed $removed grid shapes over the macros (kept $kept pieces below them)"
 
-        # the macro's power bars that reach its top edge: extend them across both straps
-        set master [$inst getMaster]
-        set mh [$master getHeight]
-        if { [$inst getOrient] != "R0" } { puts "\[ERROR\] sram_power: the macro must be in orientation N"; exit 1 }
-        set bars 0
-        foreach {pin netname} {VDD! VPWR VDDARRAY! VPWR VSS! VGND} {
-            set mterm [$master findMTerm $pin]
-            lassign $straps($netname) sw sy1 sy2 wtype
-            foreach mpin [$mterm getMPins] {
-                foreach g [$mpin getGeometry] {
-                    if { [$g getTechLayer] != $m4 || [$g yMax] < $mh } { continue }
-                    set x1 [expr {$mx1 + [$g xMin]}]; set x2 [expr {$mx1 + [$g xMax]}]
-                    odb::dbSBox_create $sw $m4 $x1 [expr {$my2 - [um 1]}] $x2 $ext_top $wtype
-                    incr vias [via_array $sw $via $wtype $x1 $sy1 $x2 $sy2]
-                    incr bars
+        # each macro's power bars that reach its top edge: extend them across both straps
+        foreach inst $insts {
+            set master [$inst getMaster]
+            set mh [$master getHeight]
+            set mx1 [[$inst getBBox] xMin]
+            set bars 0
+            foreach {pin netname} {VDD! VPWR VDDARRAY! VPWR VSS! VGND} {
+                set mterm [$master findMTerm $pin]
+                lassign $straps($netname) sw sy1 sy2 wtype
+                foreach mpin [$mterm getMPins] {
+                    foreach g [$mpin getGeometry] {
+                        if { [$g getTechLayer] != $m4 || [$g yMax] < $mh } { continue }
+                        set x1 [expr {$mx1 + [$g xMin]}]; set x2 [expr {$mx1 + [$g xMax]}]
+                        odb::dbSBox_create $sw $m4 $x1 [expr {$my2 - [um 1]}] $x2 $ext_top $wtype
+                        incr vias [via_array $sw $via $wtype $x1 $sy1 $x2 $sy2]
+                        incr bars
+                    }
                 }
             }
+            puts "sram_power: extended $bars power bars of [$inst getName]"
+            if { $bars < 40 } { puts "\[ERROR\] sram_power: only $bars bars reach the top edge"; exit 1 }
         }
-        puts "sram_power: extended $bars power bars of the macro, $vias Via3 cuts"
-        if { $bars < 40 } { puts "\[ERROR\] sram_power: only $bars bars reach the top edge"; exit 1 }
+        puts "sram_power: $vias Via3 cuts in all"
     }
 }
 

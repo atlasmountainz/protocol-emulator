@@ -6,7 +6,7 @@ SIM ?= icarus
 FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(PWD)/../src
-PROJECT_SOURCES = project.v cpu.v pmem.v
+PROJECT_SOURCES = project.v cpu.v pmem.v xmem.v
 # The program memory is an IHP SRAM macro: its simulation model (test/models/, from the IHP PDK, Apache 2.0) is used
 # at RTL and at gate level; src/RM_IHPSG13_1P_4096x16_c3_bm_bist.v is only the black box for synthesis.
 SRAM_MODELS = $(PWD)/models/RM_IHPSG13_1P_core_behavioral_bm_bist.v $(PWD)/models/RM_IHPSG13_1P_4096x16_c3_bm_bist.v
@@ -49,7 +49,7 @@ VERILOG_SOURCES += $(PWD)/tb.v
 TOPLEVEL = tb
 
 # List test modules to run, separated by commas and without the .py suffix:
-COCOTB_TEST_MODULES = test,test_isa_v2_rtl,test_spi_master_fast,test_usb_ls_rx_rtl,test_swd_can_rtl,test_multi,test_usb_ls_host_rtl,test_big
+COCOTB_TEST_MODULES = test,test_isa_v2_rtl,test_spi_master_fast,test_usb_ls_rx_rtl,test_swd_can_rtl,test_multi,test_usb_ls_host_rtl,test_big,test_spi_eeprom
 
 # include cocotb's make rules to take care of the simulator setup
 include $(shell cocotb-config --makefiles)/Makefile.sim

@@ -43,9 +43,12 @@ class Model:
     Nothing about the RTL's pipeline registers appears here.
     """
 
-    def __init__(self, rom, sched=DEFAULT_SCHEDULE, pages=16):
+    def __init__(self, rom, sched=DEFAULT_SCHEDULE, pages=16, xmem=None):
         """`rom`: the program memory, page 0, 1, ... 15 (up to 4096 words; the rest reads as HALT).
-        pages=1 models the built-in ROM, which has one page: every page reads the same words as page 0."""
+        pages=1 models the built-in ROM, which has one page: every page reads the same words as page 0.
+        `xmem`: initial contents of the shared 8 KB data memory (default all zero)."""
+        if xmem is not None:
+            self.xmem = bytearray(xmem) + bytearray(8192 - len(xmem))
         assert valid_schedule(sched), f"illegal schedule {sched}: use effective_schedule()"
         assert len(rom) <= 256 * pages
         self.rom = rom + [HALT_WORD] * (256 * pages - len(rom))
@@ -65,6 +68,10 @@ class Model:
         self.sp = [0] * 4
         self.stack = [[0] * 4 for _ in range(4)]
         self.mem = [[0] * 16 for _ in range(4)]    # per-thread data memory, cleared by reset only
+        self.dp = [0] * 4                          # pointers into the shared data memory
+        if not hasattr(self, "xmem"):
+            self.xmem = bytearray(8192)            # shared data memory: NOT cleared by reset (an SRAM);
+                                                   # tests start it at zero (or load it, docs/loading.md)
         self.act = [1, 0, 0, 0]
         self.mb = 0
         self.mb_full = 0
@@ -268,6 +275,32 @@ class Model:
             elif ext == 4:
                 self.od_pp = a & 0xCF          # push-pull mode; never the loader's pads 4, 5
                 self.hit("PPA")
+            elif ext in (6, 7):                # XLD / XST (+X: bit 1, DP += 1 afterwards: bit 0)
+                ea = (self.dp[t] + (x if w & 2 else 0)) & 0x1FFF
+                name = ("XLD" if ext == 6 else "XST") + ("X" if w & 2 else "") + ("I" if w & 1 else "")
+                if ext == 6:
+                    a = self.xmem[ea]
+                else:
+                    self.xmem[ea] = a
+                if w & 2 and self.dp[t] + x > 0x1FFF:
+                    self.hit(name[:3] + "_wrap")
+                self.hit(name)
+                self.hit(f"XMEM_{'odd' if ea & 1 else 'even'}")
+                if w & 1:
+                    if self.dp[t] == 0x1FFF:
+                        self.hit("XMEM_dp_wrap")
+                    self.dp[t] = (self.dp[t] + 1) & 0x1FFF
+            elif ext == 8:                     # XPTR: DP = {X[4:0], A}
+                self.dp[t] = ((x & 0x1F) << 8) | a
+                self.hit("XPTR")
+            elif ext == 9:                     # XADV imm8: DP += imm8
+                if self.dp[t] + imm > 0x1FFF:
+                    self.hit("XADV_wrap")
+                self.dp[t] = (self.dp[t] + imm) & 0x1FFF
+                self.hit("XADV")
+            elif ext == 10:                    # XPL / XPH
+                a = (self.dp[t] >> 8) if w & 1 else (self.dp[t] & 0xFF)
+                self.hit("XPH" if w & 1 else "XPL")
             elif ext == 5:                     # JMPF p / CALLF p: page = p (bits 3:0), PC = A; bit 4: call
                 if w & 0x10:
                     self.stack[t][self.sp[t]] = 256 * pg_next + pc_next
@@ -369,6 +402,7 @@ class Model:
         if spawn:
             s, addr = spawn                    # the new thread starts in the spawner's page
             self.pc[s], self.pg[s], self.a[s], self.x[s], self.c[s] = addr, self.pg[t], 0, 0, 0
+            self.dp[s] = 0
             self.wait[s], self.sp[s], self.act[s] = 0, 0, 1
 
     @property
@@ -386,7 +420,7 @@ class Model:
         out = []
         for t in range(4):
             out += [self.pc[t], self.pg[t], self.a[t], self.x[t], self.c[t], self.wait[t], self.act[t],
-                    self.sp[t]]
+                    self.sp[t], self.dp[t]]
         out += [self.pins_out, self.uio_oe, self.uio_out, self.mb, self.mb_full]
         for t in range(4):
             out += self.mem[t]
@@ -394,7 +428,7 @@ class Model:
 
 
 STATE_NAMES = tuple(f"{n}{t}" for t in range(4)
-                    for n in ("pc", "pg", "a", "x", "c", "wait", "act", "sp")) + (
+                    for n in ("pc", "pg", "a", "x", "c", "wait", "act", "sp", "dp")) + (
     "pins_out", "uio_oe", "uio_out", "mb", "mb_full") + tuple(f"mem{t}_{i}" for t in range(4) for i in range(16))
 
 
@@ -407,7 +441,7 @@ def _undefined_word(r, kind):
     if kind == 2:
         return 0x9000 | (r.randrange(3, 16) << 8) | r.randrange(256)    # X op 3..15
     if kind == 3:
-        return 0xB000 | (r.randrange(6, 16) << 8) | r.randrange(256)    # wide pin op 6..15
+        return 0xB000 | (r.randrange(11, 16) << 8) | r.randrange(256)   # wide op 11..15
     return 0xF000 | (r.randrange(0xE, 0x10) << 8) | r.randrange(256)    # extended sub-opcode 0xE, 0xF
 
 
@@ -452,6 +486,11 @@ def _idioms():
         # CALLA into a RETL table, then JMPA over the table
         lambda b: ["LDA %d" % (b + 4), "CALLA", f"JMP {b + 7}", "NOP", "RETL 66", "NOP", "NOP",
                    "LDA %d" % (b + 10), "JMPA", "NOP", "NOP"],
+        # shared data memory: both byte lanes, X-indexed, post-increment, pointer readback, and the wrap at 8 KB
+        lambda b: ["LDA 0x10", "LDX 0x05", "XPTR", "LDA 0xA5", "XSTI", "LDA 0x5A", "XSTI", "LDA 0x3C", "XST",
+                   "XPL", "XPH", "XADV 254", "XLDI", "XLDI", "XLD", "LDX 2", "XLDX", "LDA 7", "XSTXI", "XLDXI",
+                   "LDA 0xFF", "LDX 0x1F", "XPTR", "LDX 3", "XSTX", "XLDX", "LDA 0x77", "XSTI", "XPL", "XPH", "XADV 255", "XLD",
+                   "LDX 3", "XLDX", "LDA 0", "LDX 0x1F", "XPTR", "XLD", "LDA 0xF0", "XPTR", "XADV 0x20", "XPL"],
         # undefined sub-opcodes are NOPs
         lambda b: ["RAW0", "RAW1", "RAW2", "RAW3", "RAW4", "RAW4"],
     ]
@@ -528,6 +567,10 @@ def gen_program(seed, pages=1):
     v2 += [(m, 3, (lambda m=m: f"{m} {r.randrange(16)}")) for m in ("LDM", "STM", "LDMX", "STMX")]
     far = max(pages, 2)                        # pages a far jump may go to (in the ROM, all are page 0)
     v2 += [("JMPF", 2, lambda: f"JMPF {r.randrange(far)}"), ("CALLF", 2, lambda: f"CALLF {r.randrange(far)}")]
+    # shared data memory: pointer from A and X (corner values), loads and stores of every kind
+    v2 += [(m, 2, (lambda m=m: m)) for m in ("XLD", "XLDI", "XLDX", "XLDXI", "XST", "XSTI", "XSTX", "XSTXI")]
+    v2 += [("XPTR", 2, lambda: "XPTR"), ("XADV", 1, lambda: f"XADV {imm()}"), ("XPL", 1, lambda: "XPL"),
+           ("XPH", 1, lambda: "XPH")]
     v2 += [("JMPA", 1, lambda: "JMPA"), ("CALLA", 1, lambda: "CALLA"),
            ("RETL", 2, lambda: f"RETL {imm()}"),
            ("UNDEF", 4, lambda: f"RAW{r.randrange(5)}")]

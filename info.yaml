@@ -20,6 +20,7 @@ project:
     - "project.v"
     - "cpu.v"
     - "pmem.v"
+    - "xmem.v"
     - "RM_IHPSG13_1P_4096x16_c3_bm_bist.v"
     - "rom.v"
 

@@ -4,8 +4,9 @@
  * Four hardware threads share one program memory and one set of pins. They take turns in a fixed
  * schedule (default: thread 0, 1, 2, 3, ..., one clock each), one instruction per turn, so a thread's
  * timing is exact and does not depend on what the other threads are doing. Each thread has its own
- * PC, page, A, X, C, stall counter, 4-deep return stack and 16 bytes of private data memory. The pins,
- * the open-drain controls and a one-byte blocking channel are shared. See docs/isa.md.
+ * PC, page, A, X, C, stall counter, 4-deep return stack, 16 bytes of private data memory and a pointer into
+ * the shared 8 KB data memory. The pins, the open-drain controls, the 8 KB data memory and a one-byte
+ * blocking channel are shared. See docs/isa.md.
  *
  * Pages: the program memory is 4096 words, 16 pages of 256 (an SRAM macro, pmem.v). Every address field
  * of the instruction set is 8 bits, so a thread runs inside its current page (PC wraps within it);
@@ -24,6 +25,14 @@
  * read from it during the next clock. The program memory (an SRAM macro) registers its address on the
  * clock edge itself, so it is given fa_next (fetch_next) and returns the same word in the same clock:
  * the ROM reads fa, the SRAM reads fetch_next, and both answer during the clock after the edge.
+ *
+ * Shared data memory (8 KB, a second SRAM macro, xmem.v): every thread has a 13-bit data pointer DP. XLD / XST read
+ * or write the byte at DP (+ X). The macro registers its address on the clock edge too, so the access is started at
+ * the edge between the instruction's fetch and its execute: during the fetch clock the instruction word is already
+ * on rom_data and the thread's DP, X and A are final (only the thread's own execute changes them, and that is at
+ * least one clock earlier), so the address, the data and whether the instruction will execute at all (the thread
+ * runs and has no WAIT pending) are known then. A load's byte arrives during the execute clock. Accesses therefore
+ * happen in the order in which the instructions execute, one per clock at most.
  */
 
 `default_nettype none
@@ -43,7 +52,14 @@ module cpu #(
                                    // low if od_pull else high; 0 = open drain (reset). Pads 4, 5 never.
     output wire [11:0] rom_addr,   // fetch address {page, PC}, a register
     output wire [11:0] fetch_next, // the value rom_addr takes at the next clock edge (for the SRAM)
-    input  wire [15:0] rom_data    // instruction at rom_addr
+    input  wire [15:0] rom_data,   // instruction at rom_addr
+    // shared data memory (xmem.v): an access is presented during the fetch clock of XLD / XST and
+    // happens at the next clock edge; a load's 16-bit word is on xm_rdata during the execute clock
+    output wire        xm_en,      // access the data memory at the next edge
+    output wire        xm_we,      // ... and write xm_wdata (a store); otherwise read
+    output wire [12:0] xm_addr,    // byte address
+    output wire [7:0]  xm_wdata,
+    input  wire [15:0] xm_rdata    // word {byte 2k+1, byte 2k} of the last read
 `ifdef FORMAL
     ,  // observation ports for the formal proofs (formal/); not present in the chip
     output wire [31:0]  f_pc, f_a, f_x,
@@ -55,6 +71,7 @@ module cpu #(
     output wire [191:0] f_stack,
     output wire [511:0] f_mem,
     output wire [15:0]  f_ir,
+    output wire [51:0]  f_dp,
     output wire [1:0]   f_slot, f_ethr,
     output wire         f_evalid, f_mb_full
 `endif
@@ -84,6 +101,7 @@ module cpu #(
   reg [191:0] stack_q;   // return stacks: entry i of thread t at bits [12*(4*t+i) +: 12], {page, PC}
   reg [511:0] dmem_q;    // data memory: byte i of thread t at bits [8*(16*t+i) +: 8]
   reg [3:0]   act_q;     // thread is running
+  reg [51:0]  dp_q;      // data-memory pointers: 13 bits per thread
 
   // ---- Shared state -------------------------------------------------------------------------
   reg [7:0]   mb;        // channel byte
@@ -95,6 +113,7 @@ module cpu #(
   reg [15:0]  ir;        // instruction being executed
   reg [1:0]   e_thr;     // its thread
   reg         e_valid;   // it belongs to a thread that was running when it was fetched
+  reg         xm_lane;   // byte lane of the data-memory access started at the last edge (1 = high byte)
 
   assign rom_addr = fa;
 
@@ -112,6 +131,8 @@ module cpu #(
   wire [1:0]  sp_e   = sp_q[2*e +: 2];
   wire [1:0]  sp_m1  = sp_e - 2'd1;
   wire [11:0] top_e  = stack_q[12*{e, sp_m1} +: 12];
+  wire [12:0] dp_e   = dp_q[13*e +: 13];
+  wire [7:0]  xm_byte = xm_lane ? xm_rdata[15:8] : xm_rdata[7:0];   // the byte a load gets
 
   // data memory address: direct or X-indexed (wraps within the thread's 16 bytes)
   wire [3:0]  m_idx  = ir[6] ? (x_e[3:0] + ir[3:0]) : ir[3:0];
@@ -144,6 +165,7 @@ module cpu #(
   reg [7:0]  npc;                  // next PC of the executing thread
   reg [3:0]  npg;                  // its next page
   reg [7:0]  a_n, x_n;
+  reg [12:0] dp_n;
   reg        c_n;
   reg [7:0]  pins_n, od_n, pp_n;
   reg [11:0] wait_n;
@@ -155,6 +177,7 @@ module cpu #(
     npg    = pg_e;
     a_n    = a_e;
     x_n    = x_e;
+    dp_n   = dp_e;
     c_n    = c_e;
     pins_n = pins_out;
     od_n   = od_pull;
@@ -242,6 +265,15 @@ module cpu #(
             npc    = a_e;
             push_r = ir[4];
           end
+          // Data memory: the access itself was started at the end of the fetch clock (below, fetch stage)
+          4'd6: begin                                        // XLD / XLDI / XLDX / XLDXI
+            a_n = xm_byte;
+            if (ir[0]) dp_n = dp_e + 13'd1;
+          end
+          4'd7: if (ir[0]) dp_n = dp_e + 13'd1;              // XST / XSTI / XSTX / XSTXI
+          4'd8: dp_n = {x_e[4:0], a_e};                      // XPTR: DP = {X[4:0], A}
+          4'd9: dp_n = dp_e + {5'd0, imm};                   // XADV imm8
+          4'd10: a_n = ir[0] ? {3'd0, dp_e[12:8]} : dp_e[7:0];   // XPH / XPL
           default: ;
         endcase
       end
@@ -311,6 +343,20 @@ module cpu #(
                                                     {pg_q[4*ftn +: 4], pc_q[8*ftn +: 8]};
   assign fetch_next = rst_n ? fa_next : 12'd0;      // exactly what fa is loaded with at the next edge
 
+  // ---- Fetch stage: the data-memory access of the instruction being fetched -------------------
+  // The fetched thread `ft` executes this instruction at the next clock exactly when it is running now and has no
+  // WAIT pending (nothing can change either before then: only ft's own execute could, or a SPAWN of ft, which
+  // only starts a thread that is not running), and its DP, X and A are already what the execute will see.
+  wire [12:0] f_dp_t = dp_q[13*ft +: 13];
+  wire [7:0]  f_x_t  = x_q[8*ft +: 8];
+  wire        f_runs = rst_n && act_q[ft] && (wait_q[12*ft +: 12] == 12'd0);
+  wire        f_xld  = (rom_data[15:8] == 8'hB6);
+  wire        f_xst  = (rom_data[15:8] == 8'hB7);
+  assign xm_en    = f_runs && (f_xld || f_xst);
+  assign xm_we    = f_runs && f_xst;
+  assign xm_addr  = f_dp_t + (rom_data[1] ? {5'd0, f_x_t} : 13'd0);   // DP, or DP + X (wraps at 8 KB)
+  assign xm_wdata = a_q[8*ft +: 8];
+
   always @(posedge clk) begin
     if (!rst_n) begin
       pc_q     <= 32'd0;
@@ -322,6 +368,8 @@ module cpu #(
       sp_q     <= 8'd0;
       stack_q  <= 192'd0;
       dmem_q   <= 512'd0;
+      dp_q     <= 52'd0;
+      xm_lane  <= 1'b0;
       act_q    <= 4'b0001;          // only thread 0 runs after reset
       mb       <= 8'd0;
       mb_full  <= 1'b0;
@@ -340,6 +388,7 @@ module cpu #(
       ir      <= rom_data;
       e_thr   <= ft;
       e_valid <= act_q[ft];
+      xm_lane <= xm_addr[0];
 
       // execute stage
       if (e_valid) begin
@@ -350,6 +399,7 @@ module cpu #(
           pg_q[4*e +: 4]   <= npg;
           a_q[8*e +: 8]    <= a_n;
           x_q[8*e +: 8]    <= x_n;
+          dp_q[13*e +: 13] <= dp_n;
           c_q[e]           <= c_n;
           pins_out         <= pins_n;
           od_pull          <= od_n;
@@ -377,6 +427,7 @@ module cpu #(
         pg_q[4*sp_t +: 4]  <= pg_e;
         a_q[8*sp_t +: 8]   <= 8'd0;
         x_q[8*sp_t +: 8]   <= 8'd0;
+        dp_q[13*sp_t +: 13] <= 13'd0;
         c_q[sp_t]          <= 1'b0;
         wait_q[12*sp_t +: 12] <= 12'd0;
         sp_q[2*sp_t +: 2]  <= 2'd0;
@@ -388,7 +439,7 @@ module cpu #(
 `ifdef FORMAL
   assign f_pc = pc_q;  assign f_a = a_q;  assign f_x = x_q;  assign f_c = c_q;
   assign f_act = act_q;  assign f_wait = wait_q;  assign f_sp = sp_q;  assign f_fa = fa;  assign f_pg = pg_q;
-  assign f_stack = stack_q;  assign f_mem = dmem_q;  assign f_ir = ir;
+  assign f_stack = stack_q;  assign f_mem = dmem_q;  assign f_ir = ir;  assign f_dp = dp_q;
   assign f_slot = slot;  assign f_ethr = e_thr;
   assign f_evalid = e_valid;  assign f_mb_full = mb_full;
 `endif

@@ -6,16 +6,20 @@
  * copies but the other three threads are in ARBITRARY, different states (different program
  * counters, registers, stalls, running or halted, even different channel contents). The proof is
  * that thread T stays identical in A and B forever: same PC, page, A, X, C, stall counter, return stack,
- * running flag, its 16 bytes of data memory, and the same instruction executing in the same clock cycle.
+ * running flag, its 16 bytes of data memory, its pointer into the shared data memory, and the same instruction
+ * executing in the same clock cycle.
  * The thread schedule is an arbitrary legal table (shared by both copies), so this holds for the
  * default schedule and for every faster one.
  *
  * Why this is the claim that matters: the other threads only reach thread T through shared
  * resources. The pins are inputs to T and are the same in both copies. The output pins and the
  * open-drain controls are outputs only, so they cannot affect any thread. The channel and SPAWN are
- * the two real interaction points, so the proof excludes exactly those: thread T is assumed not to
- * execute SEND or RECV, and no other thread is assumed to SPAWN T. Everything else, including
- * every possible behaviour of the other threads, is covered.
+ * the real interaction points, so the proof excludes exactly those: thread T is assumed not to
+ * execute SEND, RECV or XLD (a load from the shared data memory, which the other threads write; the memory's
+ * output is an arbitrary, different value in each copy), and no other thread is assumed to SPAWN T. Everything
+ * else, including every possible behaviour of the other threads, is covered. In particular the shared memory
+ * has a single port and every instruction's access is started at the edge before it executes, so it never makes
+ * any thread wait: XST and the other threads' XLD / XST do not touch thread T.
  *
  * It is an inductive proof (unbounded in time), run by formal/run.sh. The helper invariants I1..I3
  * (the pipeline registers agree with the thread state) are proved separately in
@@ -64,14 +68,19 @@ module isolation #(
   wire [15:0] ir_a, ir_b;
   wire [1:0]  slot_a, ethr_a, slot_b, ethr_b;
   wire        ev_a, ev_b, mbf_a, mbf_b;
+  wire [51:0] dp_a, dp_b;
+  (* anyseq *) wire [15:0] xr_a;     // the shared data memory's output: arbitrary, and different in the copies
+  (* anyseq *) wire [15:0] xr_b;
 
   cpu cpu_a (.clk(clk), .rst_n(rst_n), .sched(sched), .pins_in(pins_in), .pins_out(po_a), .od_pull(od_a), .od_pp(),
              .rom_addr(rom_addr_a), .fetch_next(), .rom_data(rom_data_a),
+             .xm_en(), .xm_we(), .xm_addr(), .xm_wdata(), .xm_rdata(xr_a), .f_dp(dp_a),
              .f_pc(pc_a), .f_a(a_a), .f_x(x_a), .f_c(c_a), .f_act(act_a), .f_wait(wait_a),
              .f_sp(sp_a), .f_fa(fa_a), .f_pg(pg_a), .f_stack(stack_a), .f_mem(mem_a), .f_ir(ir_a), .f_slot(slot_a),
              .f_ethr(ethr_a), .f_evalid(ev_a), .f_mb_full(mbf_a));
   cpu cpu_b (.clk(clk), .rst_n(rst_n), .sched(sched), .pins_in(pins_in), .pins_out(po_b), .od_pull(od_b), .od_pp(),
              .rom_addr(rom_addr_b), .fetch_next(), .rom_data(rom_data_b),
+             .xm_en(), .xm_we(), .xm_addr(), .xm_wdata(), .xm_rdata(xr_b), .f_dp(dp_b),
              .f_pc(pc_b), .f_a(a_b), .f_x(x_b), .f_c(c_b), .f_act(act_b), .f_wait(wait_b),
              .f_sp(sp_b), .f_fa(fa_b), .f_pg(pg_b), .f_stack(stack_b), .f_mem(mem_b), .f_ir(ir_b), .f_slot(slot_b),
              .f_ethr(ethr_b), .f_evalid(ev_b), .f_mb_full(mbf_b));
@@ -87,6 +96,7 @@ module isolation #(
   wire [47:0] tst_a = stack_a[48*T+:48], tst_b = stack_b[48*T+:48];
   wire [127:0] tm_a = mem_a[128*T+:128], tm_b = mem_b[128*T+:128];   // thread T's data memory
   wire        tact_a = act_a[T],     tact_b = act_b[T];
+  wire [12:0] tdp_a = dp_a[13*T+:13], tdp_b = dp_b[13*T+:13];
 
   // ---- helper invariants of one copy (proved for all reachable states in pipeline.v) --------
   function inv;
@@ -114,17 +124,18 @@ module isolation #(
 
   // ---- the relation that must hold forever ---------------------------------------------------
   wire t_same = tpc_a == tpc_b && tpg_a == tpg_b && ta_a == ta_b && tx_a == tx_b && tc_a == tc_b && tw_a == tw_b &&
-                tsp_a == tsp_b && tst_a == tst_b && tm_a == tm_b && tact_a == tact_b;
+                tsp_a == tsp_b && tst_a == tst_b && tm_a == tm_b && tact_a == tact_b && tdp_a == tdp_b;
   wire pipe_same = slot_a == slot_b && ethr_a == ethr_b &&
                    (ethr_a != T || (ev_a == ev_b && (!ev_a || ir_a == ir_b)));
   wire rel = t_same && pipe_same && inv_a && inv_b;
 
-  // ---- environment assumptions (the two excluded interaction points) --------------------------
+  // ---- environment assumptions (the excluded interaction points) ------------------------------
   function bad_ir;               // an instruction thread T must not execute / others must not issue
     input [15:0] ir;
     input        mine;           // executed by thread T itself
     begin
-      bad_ir = mine ? (ir[15:12] == 4'hF && (ir[11:8] == 4'h5 || ir[11:8] == 4'h6))   // SEND / RECV
+      bad_ir = mine ? ((ir[15:12] == 4'hF && (ir[11:8] == 4'h5 || ir[11:8] == 4'h6))  // SEND / RECV
+                       || ir[15:8] == 8'hB6)                                          // XLD (shared memory)
                     : (ir[15:12] == 4'hF && ir[11:8] == 4'h8 + T);                    // SPAWN T
     end
   endfunction

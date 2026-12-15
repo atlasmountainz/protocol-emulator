@@ -29,7 +29,7 @@ async def _send_byte(dut, byte, rng):
     await ClockCycles(dut.clk, rng.randint(3, 6) if rng else 3)
 
 
-async def load_program(dut, words, rng=None, sched=None):
+async def load_program(dut, words, rng=None, sched=None, data=None):
     """Load `words` (low byte of each word first) into the program memory.
 
     Up to 256 words go into page 0. With `sched` (four thread numbers 0..3, slot 0 first) the page must be
@@ -40,12 +40,17 @@ async def load_program(dut, words, rng=None, sched=None):
     A program of more than 256 words (assembled with `.page N`) is sent as page 0 (padded to 256 words),
     the schedule byte (the default 0 1 2 3 if `sched` is None) and pages 1, 2, ... up to its last one, each
     padded with HALT to 256 words.
+    With `data` (up to 8192 bytes), the program is padded to all 16 pages and the bytes follow: they go into the
+    shared data memory from address 0.
 
     Leaves LOAD high and the CPU held in reset; the caller releases it by lowering LOAD (and
     sets whatever pin values the program should start with). With `rng`, the host is sloppy:
     random setup times and strobe widths, to check that only the strobe's rising edge counts.
     """
     page1 = []
+    if data is not None:
+        assert len(data) <= 8192
+        words = list(words) + [HALT_WORD] * (16 * PAGE_WORDS - len(words))
     if len(words) > PAGE_WORDS:
         assert len(words) <= 16 * PAGE_WORDS
         pages = -(-len(words) // PAGE_WORDS)
@@ -66,3 +71,5 @@ async def load_program(dut, words, rng=None, sched=None):
     for w in page1:
         for byte in (w & 0xFF, w >> 8):
             await _send_byte(dut, byte, rng)
+    for byte in data or ():
+        await _send_byte(dut, byte, rng)

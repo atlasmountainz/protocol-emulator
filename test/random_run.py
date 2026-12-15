@@ -45,6 +45,8 @@ REQUIRED += ["ADD", "ADD_c0", "ADD_c1", "SUB", "SUB_b0", "SUB_b1", "AND", "OR", 
              "INH", "OUTA", "ODRVA", "PPA",
              "LDM", "STM", "LDMX", "STMX", "LDMX_wrap", "STMX_wrap",
              "JMPA", "CALLA", "RETL",
+             "XLD", "XLDI", "XLDX", "XLDXI", "XST", "XSTI", "XSTX", "XSTXI", "XLD_wrap", "XST_wrap",
+             "XMEM_even", "XMEM_odd", "XMEM_dp_wrap", "XPTR", "XADV", "XADV_wrap", "XPL", "XPH",
              "JMPF", "CALLF", "FAR_to0_from0", "FAR_to1_from0", "FAR_to0_from1", "FAR_to1_from1",
              "RET_far", "SPAWN_page1",
              "BR_undefined", "ACC_undefined", "XIMM_undefined", "WIDE_undefined", "EXT_undefined"]
