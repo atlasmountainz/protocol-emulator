@@ -40,7 +40,7 @@ async def load_program(dut, words, rng=None, sched=None, data=None):
     A program of more than 256 words (assembled with `.page N`) is sent as page 0 (padded to 256 words),
     the schedule byte (the default 0 1 2 3 if `sched` is None) and pages 1, 2, ... up to its last one, each
     padded with HALT to 256 words.
-    With `data` (up to 8192 bytes), the program is padded to all 16 pages and the bytes follow: they go into the
+    With `data` (up to 16384 bytes), the program is padded to all 16 pages and the bytes follow: they go into the
     shared data memory from address 0.
 
     Leaves LOAD high and the CPU held in reset; the caller releases it by lowering LOAD (and
@@ -49,7 +49,7 @@ async def load_program(dut, words, rng=None, sched=None, data=None):
     """
     page1 = []
     if data is not None:
-        assert len(data) <= 8192
+        assert len(data) <= 16384
         words = list(words) + [HALT_WORD] * (16 * PAGE_WORDS - len(words))
     if len(words) > PAGE_WORDS:
         assert len(words) <= 16 * PAGE_WORDS

@@ -16,9 +16,9 @@
 // Loading a program (see docs/loading.md): raise uio[5] (LOAD), then for every byte put it on
 // ui[7:0] and pulse uio[4] (STROBE) high and low, low byte of each 16-bit word first: 512 bytes of
 // page 0, then (optionally) the schedule byte, then (optionally) 512 bytes for each of pages 1, 2, ... 15, then
-// (optionally) up to 8192 bytes for the shared data memory. Lower LOAD when done and the CPU starts at address 0 of the
+// (optionally) up to 16384 bytes for the shared data memory. Lower LOAD when done and the CPU starts at address 0 of the
 // loaded program. While LOAD is high the CPU is held in reset. Without LOAD after reset the CPU runs the built-in ROM
-// firmware. The data memory (8 KB, a second SRAM macro) works with the ROM firmware and with a loaded program.
+// firmware. The data memory (16 KB, two more SRAM macros) works with the ROM firmware and with a loaded program.
 module tt_um_atlasmountainz_protocol_emulator (
     input  wire [7:0] ui_in,    // Dedicated inputs
     output wire [7:0] uo_out,   // Dedicated outputs
@@ -59,8 +59,8 @@ module tt_um_atlasmountainz_protocol_emulator (
                                     // 512 = the schedule byte
   reg  [3:0] ld_pg;                 // page being loaded: 1 after the schedule byte, then 2, 3, ...
   reg        ld_done;               // all 16 pages written: further bytes go to the data memory
-  reg [12:0] ld_dptr;               // next data-memory byte
-  reg        ld_dfull;              // all 8192 data bytes written: further bytes are ignored
+  reg [13:0] ld_dptr;               // next data-memory byte
+  reg        ld_dfull;              // all 16384 data bytes written: further bytes are ignored
   reg  [7:0] ld_lo;
   reg        use_ram;               // set once LOAD has been seen since reset
 
@@ -75,7 +75,7 @@ module tt_um_atlasmountainz_protocol_emulator (
       ld_ptr   <= 10'd0;
       ld_pg    <= 4'd0;
       ld_done  <= 1'b0;
-      ld_dptr  <= 13'd0;
+      ld_dptr  <= 14'd0;
       ld_dfull <= 1'b0;
       ld_lo    <= 8'd0;
       use_ram  <= 1'b0;
@@ -86,11 +86,11 @@ module tt_um_atlasmountainz_protocol_emulator (
         ld_ptr  <= 10'd0;
         ld_pg    <= 4'd0;
         ld_done  <= 1'b0;
-        ld_dptr  <= 13'd0;
+        ld_dptr  <= 14'd0;
         ld_dfull <= 1'b0;
       end else if (data_we) begin    // after the 16 pages: the data memory, byte by byte
-        ld_dptr <= ld_dptr + 13'd1;
-        if (ld_dptr == 13'h1FFF) ld_dfull <= 1'b1;
+        ld_dptr <= ld_dptr + 14'd1;
+        if (ld_dptr == 14'h3FFF) ld_dfull <= 1'b1;
       end else if (sched_wr) begin   // the schedule byte: page 1 follows
         ld_ptr <= 10'd0;
         ld_pg  <= 4'd1;
@@ -134,9 +134,9 @@ module tt_um_atlasmountainz_protocol_emulator (
 
   wire [15:0] instr = use_ram ? ram_data : rom_data;
 
-  // ---- Shared data memory (8 KB): the CPU's XLD / XST, or the loader while LOAD is high (the CPU is in reset) ----
+  // ---- Shared data memory (16 KB): the CPU's XLD / XST, or the loader while LOAD is high (the CPU is in reset) ----
   wire        cpu_xm_en, cpu_xm_we;
-  wire [12:0] cpu_xm_addr;
+  wire [13:0] cpu_xm_addr;
   wire [7:0]  cpu_xm_wdata;
   wire [15:0] xm_rdata;
   xmem u_xmem (

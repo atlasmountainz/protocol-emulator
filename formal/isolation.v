@@ -68,7 +68,7 @@ module isolation #(
   wire [15:0] ir_a, ir_b;
   wire [1:0]  slot_a, ethr_a, slot_b, ethr_b;
   wire        ev_a, ev_b, mbf_a, mbf_b;
-  wire [51:0] dp_a, dp_b;
+  wire [55:0] dp_a, dp_b;
   (* anyseq *) wire [15:0] xr_a;     // the shared data memory's output: arbitrary, and different in the copies
   (* anyseq *) wire [15:0] xr_b;
 
@@ -96,7 +96,7 @@ module isolation #(
   wire [47:0] tst_a = stack_a[48*T+:48], tst_b = stack_b[48*T+:48];
   wire [127:0] tm_a = mem_a[128*T+:128], tm_b = mem_b[128*T+:128];   // thread T's data memory
   wire        tact_a = act_a[T],     tact_b = act_b[T];
-  wire [12:0] tdp_a = dp_a[13*T+:13], tdp_b = dp_b[13*T+:13];
+  wire [13:0] tdp_a = dp_a[14*T+:14], tdp_b = dp_b[14*T+:14];
 
   // ---- helper invariants of one copy (proved for all reachable states in pipeline.v) --------
   function inv;

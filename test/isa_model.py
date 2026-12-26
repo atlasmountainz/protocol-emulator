@@ -13,6 +13,8 @@ import asm  # noqa: E402  (the real assembler, so the encodings are cross-checke
 HALT_WORD = 0xF000
 OUT_RESET = 0x01
 DEFAULT_SCHEDULE = (0, 1, 2, 3)
+XMEM_BYTES = 16384                         # the shared data memory (two SRAM macros)
+XMASK = XMEM_BYTES - 1
 
 # Condition field (bits 11:8) of opcode 0x4. Condition 0 is JMP; 9..15 are undefined (never taken).
 BRANCH_NAMES = {1: "JC", 2: "JNC", 3: "JZ", 4: "JNZ", 5: "JMI", 6: "JPL", 7: "JEQ", 8: "JNE"}
@@ -46,9 +48,9 @@ class Model:
     def __init__(self, rom, sched=DEFAULT_SCHEDULE, pages=16, xmem=None):
         """`rom`: the program memory, page 0, 1, ... 15 (up to 4096 words; the rest reads as HALT).
         pages=1 models the built-in ROM, which has one page: every page reads the same words as page 0.
-        `xmem`: initial contents of the shared 8 KB data memory (default all zero)."""
+        `xmem`: initial contents of the shared 16 KB data memory (default all zero)."""
         if xmem is not None:
-            self.xmem = bytearray(xmem) + bytearray(8192 - len(xmem))
+            self.xmem = bytearray(xmem) + bytearray(XMEM_BYTES - len(xmem))
         assert valid_schedule(sched), f"illegal schedule {sched}: use effective_schedule()"
         assert len(rom) <= 256 * pages
         self.rom = rom + [HALT_WORD] * (256 * pages - len(rom))
@@ -70,7 +72,7 @@ class Model:
         self.mem = [[0] * 16 for _ in range(4)]    # per-thread data memory, cleared by reset only
         self.dp = [0] * 4                          # pointers into the shared data memory
         if not hasattr(self, "xmem"):
-            self.xmem = bytearray(8192)            # shared data memory: NOT cleared by reset (an SRAM);
+            self.xmem = bytearray(XMEM_BYTES)      # shared data memory: NOT cleared by reset (an SRAM);
                                                    # tests start it at zero (or load it, docs/loading.md)
         self.act = [1, 0, 0, 0]
         self.mb = 0
@@ -276,27 +278,28 @@ class Model:
                 self.od_pp = a & 0xCF          # push-pull mode; never the loader's pads 4, 5
                 self.hit("PPA")
             elif ext in (6, 7):                # XLD / XST (+X: bit 1, DP += 1 afterwards: bit 0)
-                ea = (self.dp[t] + (x if w & 2 else 0)) & 0x1FFF
+                ea = (self.dp[t] + (x if w & 2 else 0)) & XMASK
                 name = ("XLD" if ext == 6 else "XST") + ("X" if w & 2 else "") + ("I" if w & 1 else "")
                 if ext == 6:
                     a = self.xmem[ea]
                 else:
                     self.xmem[ea] = a
-                if w & 2 and self.dp[t] + x > 0x1FFF:
+                if w & 2 and self.dp[t] + x > XMASK:
                     self.hit(name[:3] + "_wrap")
                 self.hit(name)
                 self.hit(f"XMEM_{'odd' if ea & 1 else 'even'}")
+                self.hit(f"XMEM_{'hi' if ea & 0x2000 else 'lo'}")     # which of the two SRAM macros
                 if w & 1:
-                    if self.dp[t] == 0x1FFF:
+                    if self.dp[t] == XMASK:
                         self.hit("XMEM_dp_wrap")
-                    self.dp[t] = (self.dp[t] + 1) & 0x1FFF
-            elif ext == 8:                     # XPTR: DP = {X[4:0], A}
-                self.dp[t] = ((x & 0x1F) << 8) | a
+                    self.dp[t] = (self.dp[t] + 1) & XMASK
+            elif ext == 8:                     # XPTR: DP = {X[5:0], A}
+                self.dp[t] = ((x & 0x3F) << 8) | a
                 self.hit("XPTR")
             elif ext == 9:                     # XADV imm8: DP += imm8
-                if self.dp[t] + imm > 0x1FFF:
+                if self.dp[t] + imm > XMASK:
                     self.hit("XADV_wrap")
-                self.dp[t] = (self.dp[t] + imm) & 0x1FFF
+                self.dp[t] = (self.dp[t] + imm) & XMASK
                 self.hit("XADV")
             elif ext == 10:                    # XPL / XPH
                 a = (self.dp[t] >> 8) if w & 1 else (self.dp[t] & 0xFF)
@@ -489,8 +492,11 @@ def _idioms():
         # shared data memory: both byte lanes, X-indexed, post-increment, pointer readback, and the wrap at 8 KB
         lambda b: ["LDA 0x10", "LDX 0x05", "XPTR", "LDA 0xA5", "XSTI", "LDA 0x5A", "XSTI", "LDA 0x3C", "XST",
                    "XPL", "XPH", "XADV 254", "XLDI", "XLDI", "XLD", "LDX 2", "XLDX", "LDA 7", "XSTXI", "XLDXI",
-                   "LDA 0xFF", "LDX 0x1F", "XPTR", "LDX 3", "XSTX", "XLDX", "LDA 0x77", "XSTI", "XPL", "XPH", "XADV 255", "XLD",
-                   "LDX 3", "XLDX", "LDA 0", "LDX 0x1F", "XPTR", "XLD", "LDA 0xF0", "XPTR", "XADV 0x20", "XPL"],
+                   "LDA 0xFF", "LDX 0x3F", "XPTR", "LDX 3", "XSTX", "XLDX", "LDA 0x77", "XSTI", "XPL", "XPH", "XADV 255", "XLD",
+                   "LDX 3", "XLDX", "LDA 0", "LDX 0x3F", "XPTR", "XLD", "LDA 0xF0", "XPTR", "XADV 0x20", "XPL",
+                   # across the boundary between the two macros (0x1FFF / 0x2000)
+                   "LDA 0xFF", "LDX 0x1F", "XPTR", "LDA 0x81", "XSTI", "LDA 0x18", "XSTI", "LDA 0xFF", "LDX 0x1F",
+                   "XPTR", "XLDI", "XLD", "LDX 0xFF", "XLDX", "XPH"],
         # undefined sub-opcodes are NOPs
         lambda b: ["RAW0", "RAW1", "RAW2", "RAW3", "RAW4", "RAW4"],
     ]

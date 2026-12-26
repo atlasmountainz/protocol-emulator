@@ -10,7 +10,7 @@ and writes
                    with --sched, or when the program has more than one page, a 513th byte follows: the
                    thread schedule (thread owning slot 0,1,2,3; the default 0,1,2,3 if --sched is not given);
                    then 512 bytes for each further page (1, 2, ...) up to the program's last one;
-                   with --data, the program is padded to all 16 pages and the bytes of FILE (up to 8192) follow:
+                   with --data, the program is padded to all 16 pages and the bytes of FILE (up to 16384) follow:
                    they go into the shared data memory from address 0
   OUT_PREFIX.hex   256 (or 512) lines of 16-bit hex words, for $readmemh and for inspection
 See docs/loading.md for how to send the bytes to the chip.
@@ -63,8 +63,8 @@ def main():
             sched = sched_byte(args[1])
         else:
             data = Path(args[1]).read_bytes()
-            if len(data) > 8192:
-                raise SystemExit(f"--data: {len(data)} bytes; the data memory holds 8192")
+            if len(data) > 16384:
+                raise SystemExit(f"--data: {len(data)} bytes; the data memory holds 16384")
         args = args[2:]
     if len(args) < 2:
         raise SystemExit(__doc__)

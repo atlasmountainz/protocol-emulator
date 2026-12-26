@@ -9,6 +9,7 @@ OUT=${FORMAL_OUT:-/tmp/formal_out}
 mkdir -p "$OUT"
 CPU=${CPU:-src/cpu.v}
 DEPTH=${DEPTH:-12}
+SOLVER=${SOLVER:-z3}         # any solver yosys-smtbmc knows: z3, boolector, yices, ...
 
 prove() {   # prove <name> <top module> <extra yosys read args...>   (BASE_ONLY=1: counterexample search only)
   name=$1; top=$2; shift 2
@@ -16,9 +17,9 @@ prove() {   # prove <name> <top module> <extra yosys read args...>   (BASE_ONLY=
                prep -top $top ; flatten ; memory_map -rom-only ; async2sync ; dffunmap ; \
                write_smt2 -wires $OUT/$name.smt2" 2>&1 | grep -v -i warning || true
   echo "== $name: base case (from reset / assumed start) + induction, depth $DEPTH"
-  yosys-smtbmc -s z3 -t $DEPTH --dump-vcd "$OUT/$name.vcd" "$OUT/$name.smt2" | grep -E "Status|Reached|Assert|failed|passed" | tail -3
+  yosys-smtbmc -s $SOLVER -t $DEPTH --dump-vcd "$OUT/$name.vcd" "$OUT/$name.smt2" | grep -E "Status|Reached|Assert|failed|passed" | tail -3
   [ -n "$BASE_ONLY" ] && return 0
-  yosys-smtbmc -s z3 -i -t $DEPTH --dump-vcd "$OUT/$name.ind.vcd" "$OUT/$name.smt2" | grep -E "Status|Reached|Assert|failed|passed|PASSED|FAILED" | tail -3
+  yosys-smtbmc -s $SOLVER -i -t $DEPTH --dump-vcd "$OUT/$name.ind.vcd" "$OUT/$name.smt2" | grep -E "Status|Reached|Assert|failed|passed|PASSED|FAILED" | tail -3
 }
 
 MODE=${1:-all}
@@ -45,7 +46,7 @@ case "$MODE" in
             mut m1 "s/a_n = {1'b0, a_e\\[7:1\\]};/a_n = {1'b0, a_e[7:1]} ^ {7'b0, pc_q[8*(e ^ 2'd1)]};/"
             mut m2 "s/wire \\[7:0\\]  m_rd   = dmem_q\\[8\\*{e, m_idx} +: 8\\];/wire [7:0]  m_rd   = dmem_q[8*{e ^ 2'd1, m_idx} +: 8];/"
             mut m3 "s/(e_valid \\&\\& e == ftn)     ? pc_e_new :/(e_valid \\&\\& e == ftn)     ? {pg_e, pc_e} :/"
-            mut m4 "s/wire \\[12:0\\] dp_e   = dp_q\\[13\\*e +: 13\\];/wire [12:0] dp_e   = dp_q[13*(e ^ 2'd1) +: 13];/"
+            mut m4 "s/wire \\[13:0\\] dp_e   = dp_q\\[14\\*e +: 14\\];/wire [13:0] dp_e   = dp_q[14*(e ^ 2'd1) +: 14];/"
             BASE_ONLY=1
             CPU="$OUT/cpu_m1.v"; for T in 0 1 2 3; do iso $T mut1_t; done
             CPU="$OUT/cpu_m2.v"; for T in 0 1 2 3; do iso $T mut2_t; done

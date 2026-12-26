@@ -1,5 +1,5 @@
-# Power grid for the protocol emulator, with two IHP SRAM macros (RM_IHPSG13_1P_4096x16): the program memory and the
-# shared data memory, side by side at the same height.
+# Power grid for the protocol emulator, with three IHP SRAM macros (RM_IHPSG13_1P_4096x16): the program memory and the
+# two halves of the shared data memory, side by side at the same height.
 #
 # On CMOS5L the tile's power grid is vertical Metal4 stripes (TopMetal1 above them is the Tiny Tapeout top level's),
 # and the SRAM's power pins are vertical Metal4 bars on an 11.24 um grid (VDDARRAY!, VDD!, VSS!), with Metal4
@@ -86,7 +86,7 @@ if { $::env(PDN_ENABLE_RAILS) == 1 } {
 # ------------------------------------------------------------------------------------------------ the SRAM's power
 
 namespace eval sram_power {
-    variable inst_names {u_pmem.u_sram u_xmem.u_sram}
+    variable inst_names {u_pmem.u_sram u_xmem.u_sram u_xmem.u_sram_hi}
     variable dbu 1000
 
     proc um {v} { variable dbu; return [expr {int(round($v * $dbu))}] }

@@ -90,7 +90,7 @@ OPS = {
     "OUTA": (0xB, []),                      # output pins = A
     "ODRVA": (0xB, []),                     # open-drain pads = A (0 pulls low, 1 releases)
     "PPA":   (0xB, []),                     # push-pull mode of the uio pads = A (pads 4, 5 never)
-    # shared 8 KB data memory (opcode 0xB, functions 6..10): every thread has a 13-bit pointer DP
+    # shared 16 KB data memory (opcode 0xB, functions 6..10): every thread has a 14-bit pointer DP
     "XLD":   (0xB, []),                     # A = XMEM[DP]
     "XLDI":  (0xB, []),                     # A = XMEM[DP]; DP += 1
     "XLDX":  (0xB, []),                     # A = XMEM[DP + X]
@@ -99,10 +99,10 @@ OPS = {
     "XSTI":  (0xB, []),                     # XMEM[DP] = A; DP += 1
     "XSTX":  (0xB, []),                     # XMEM[DP + X] = A
     "XSTXI": (0xB, []),                     # XMEM[DP + X] = A; DP += 1
-    "XPTR":  (0xB, []),                     # DP = {X[4:0], A}
+    "XPTR":  (0xB, []),                     # DP = {X[5:0], A}
     "XADV":  (0xB, ["imm8"]),               # DP += imm8
     "XPL":   (0xB, []),                     # A = DP[7:0]
-    "XPH":   (0xB, []),                     # A = DP[12:8]
+    "XPH":   (0xB, []),                     # A = DP[13:8]
     # data memory and computed jumps (extended family)
     "LDM":  (0xF, ["off"]),                 # A = MEM[off]
     "STM":  (0xF, ["off"]),                 # MEM[off] = A
@@ -128,7 +128,7 @@ MEM_OPS = {"LDM": 0x00, "LDMX": 0x40, "STM": 0x80, "STMX": 0xC0}
 XMEM_OPS = {"XLD": 0x600, "XLDI": 0x601, "XLDX": 0x602, "XLDXI": 0x603,
             "XST": 0x700, "XSTI": 0x701, "XSTX": 0x702, "XSTXI": 0x703,
             "XPTR": 0x800, "XPL": 0xA00, "XPH": 0xA01}
-XMEM_BYTES = 8192
+XMEM_BYTES = 16384
 
 
 ADDR_OPERANDS = ("addr",)

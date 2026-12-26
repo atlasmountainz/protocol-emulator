@@ -1096,7 +1096,7 @@ def test_xmem_encodings():
 def test_xmem_pointer_loads_and_stores():
     src = """
         LDA 0x34
-        LDX 0xF2          ; XPTR takes X[4:0] = 0x12: DP = 0x1234
+        LDX 0xD2          ; XPTR takes X[5:0] = 0x12: DP = 0x1234
         XPTR
         XPL
         STM 0             ; 0x34
@@ -1135,25 +1135,25 @@ def test_xmem_pointer_loads_and_stores():
 def test_xmem_wraps_at_8k_and_x_index():
     src = """
         LDA 0xFF
-        LDX 0x1F
-        XPTR              ; DP = 0x1FFF
+        LDX 0x3F
+        XPTR              ; DP = 0x3FFF
         LDA 0x5A
-        XSTI              ; [0x1FFF] = 0x5A, DP wraps to 0
+        XSTI              ; [0x3FFF] = 0x5A, DP wraps to 0
         XPH
         STM 0             ; 0
         LDA 0xFF
-        LDX 0x1F
-        XPTR              ; DP = 0x1FFF again
+        LDX 0x3F
+        XPTR              ; DP = 0x3FFF again
         LDX 2
         LDA 0xA5
-        XSTX              ; [0x1FFF + 2 = 0x0001] = 0xA5
+        XSTX              ; [0x3FFF + 2 = 0x0001] = 0xA5
         LDX 0
         XLD
         STM 1             ; 0x5A
         HALT
     """
     m = run(src)
-    assert (m.xmem[0x1FFF], m.xmem[0x0001], m.mem[0][0], m.mem[0][1]) == (0x5A, 0xA5, 0, 0x5A)
+    assert (m.xmem[0x3FFF], m.xmem[0x0001], m.mem[0][0], m.mem[0][1]) == (0x5A, 0xA5, 0, 0x5A)
 
 
 def test_xmem_is_shared_and_spawn_clears_dp():
@@ -1195,3 +1195,32 @@ def test_load_image_data(tmp_path):
     data = (tmp_path / "o.bin").read_bytes()
     assert len(data) == 512 + 1 + 15 * 512 + 3              # page 0, the schedule byte, pages 1..15, the data
     assert data[512] == 0xE4 and data[-3:] == bytes([7, 8, 9]) and data[513:515] == bytes([0x00, 0xF0])
+
+
+def test_xmem_16k_and_the_macro_boundary():
+    src = """
+        LDA 0xFF
+        LDX 0x1F
+        XPTR              ; DP = 0x1FFF, the last byte of the first macro
+        LDA 0x11
+        XSTI
+        LDA 0x22
+        XSTI              ; [0x2000], the first byte of the second macro
+        XPH
+        STM 0             ; 0x20
+        LDA 0x34
+        LDX 0xFF          ; X[5:0] = 0x3F
+        XPTR
+        XPH
+        STM 1             ; 0x3F
+        LDA 0xFF
+        LDX 0x1F
+        XPTR
+        XLDI
+        STM 2
+        XLD
+        STM 3
+        HALT
+    """
+    m = run(src)
+    assert m.mem[0][:4] == [0x20, 0x3F, 0x11, 0x22] and len(m.xmem) == 16384
