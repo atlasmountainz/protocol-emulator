@@ -1,18 +1,48 @@
 #!/bin/bash
-# Run the formal proofs with Yosys + yosys-smtbmc + z3 (no SymbiYosys needed).
+# Run the formal proofs with Yosys. Two engines:
+#   ENGINE=abc (default): Yosys turns each harness into an AIGER model and its bundled ABC (yosys-abc) checks the
+#     base case with bounded model checking (bmc3) and the induction step with k-induction (ind), both DEPTH
+#     frames deep. This is what fits in memory for the full design (a few minutes and a few hundred MB per proof).
+#   ENGINE=smtbmc: yosys-smtbmc with an SMT solver (SOLVER=z3 by default), the same base case and induction step.
+#     It needs much more memory on the current design (z3 ran out of 7 GB on the pipeline proof's base case).
 #   formal/run.sh            # pipeline invariants + thread isolation for threads 0..3
-#   formal/run.sh mutant     # prove the proof can fail: run isolation against a deliberately broken CPU
-# Needs: yosys, yosys-smtbmc, z3.
+#   formal/run.sh mutant     # prove the proof can fail: run the proofs against deliberately broken CPUs
+# Needs: yosys (with yosys-abc); for ENGINE=smtbmc also yosys-smtbmc and the solver.
 set -e
 cd "$(dirname "$0")/.."
 OUT=${FORMAL_OUT:-/tmp/formal_out}
 mkdir -p "$OUT"
 CPU=${CPU:-src/cpu.v}
 DEPTH=${DEPTH:-12}
-SOLVER=${SOLVER:-z3}         # any solver yosys-smtbmc knows: z3, boolector, yices, ...
+ENGINE=${ENGINE:-abc}
+SOLVER=${SOLVER:-z3}         # for ENGINE=smtbmc: any solver yosys-smtbmc knows: z3, yices, ...
 
 prove() {   # prove <name> <top module> <extra yosys read args...>   (BASE_ONLY=1: counterexample search only)
   name=$1; top=$2; shift 2
+  if [ "$ENGINE" = abc ]; then
+    yosys -q -p "read_verilog -formal -DFORMAL $CPU $* ; prep -top $top ; flatten ; memory_map ; opt -fast ; \
+                 async2sync ; chformal -assume -early ; chformal -live -fair -cover -remove ; opt_clean ; \
+                 setundef -anyseq ; opt -keepdc -fast ; setundef -undriven -anyseq ; setattr -unset keep ; \
+                 delete -output ; opt -full ; techmap ; opt -fast ; dffunmap ; abc -g AND -fast ; opt_clean ; \
+                 write_aiger -I -B -zinit $OUT/$name.aig" 2>&1 | grep -v -i warning || true
+    echo "== $name: base case (from reset / assumed start) + induction, depth $DEPTH"
+    # the assumptions become AIGER constraints; fold them into the properties, then one output for all of them
+    r=$(yosys-abc -c "read_aiger $OUT/$name.aig; fold; strash; orpos; bmc3 -F $DEPTH" 2>&1 | grep -E "asserted" || true)
+    echo "   base case: $r"
+    case "$r" in
+      *"was asserted"*) echo "Status: FAILED (counterexample)" ;;
+      *"No output asserted"*) echo "Status: PASSED" ;;
+      *) echo "Status: UNKNOWN" ;;
+    esac
+    [ -n "$BASE_ONLY" ] && return 0
+    r=$(yosys-abc -c "read_aiger $OUT/$name.aig; fold; strash; orpos; ind -F $DEPTH" 2>&1 | grep -E "equivalent|NOT|undecided|inconclusive|failed" || true)
+    echo "   induction: $r"
+    case "$r" in
+      *"Networks are equivalent"*) echo "Status: PASSED" ;;
+      *) echo "Status: FAILED (not proved by induction)" ;;
+    esac
+    return 0
+  fi
   yosys -q -p "read_verilog -formal -DFORMAL $CPU $* ; \
                prep -top $top ; flatten ; memory_map -rom-only ; async2sync ; dffunmap ; \
                write_smt2 -wires $OUT/$name.smt2" 2>&1 | grep -v -i warning || true

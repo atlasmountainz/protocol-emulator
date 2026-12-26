@@ -1,20 +1,24 @@
 name: formal
 
-# The formal proofs of formal/ (docs/verification.md, section 4) with Yosys + yosys-smtbmc + z3, one job per proof
-# so they run in parallel. DEPTH 2 is a complete proof for these harnesses: the induction step shows the relation is
-# kept by every clock step, and the base case covers the first two steps from reset / from the assumed start.
-# `mutant` runs the proofs against deliberately broken CPUs (a search for a counterexample, depth 12): every one of
-# those must FAIL.
+# The formal proofs of formal/ (docs/verification.md, section 4) with Yosys and its bundled ABC (formal/run.sh,
+# ENGINE=abc), one job per proof so they run in parallel. DEPTH 2 is a complete proof for these harnesses: the
+# induction step shows the relation is kept by every clock step, and the base case covers the first two steps from
+# reset / from the assumed start. `mutant` runs the proofs against deliberately broken CPUs (a search for a
+# counterexample, depth 12): every one of those must FAIL.
 
-# Started by hand (Actions -> formal -> Run workflow): the isolation proofs need more memory and time than a hosted
-# runner always gives them, so they do not run on every push. See docs/verification.md, section 4.
+# On every push that changes the CPU or the proofs, and by hand (Actions -> formal -> Run workflow).
 on:
+  push:
+    paths:
+      - "src/cpu.v"
+      - "formal/**"
+      - ".github/workflows/formal.yaml"
   workflow_dispatch:
 
 jobs:
   prove:
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -23,8 +27,8 @@ jobs:
       - name: checkout repo
         uses: actions/checkout@v6
 
-      - name: install yosys and z3
-        run: sudo apt-get update -q && sudo apt-get install -y -q yosys z3
+      - name: install yosys (with yosys-abc)
+        run: sudo apt-get update -q && sudo apt-get install -y -q yosys
 
       - name: prove ${{ matrix.proof }}
         run: |
@@ -33,16 +37,16 @@ jobs:
 
   mutants:
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
+    timeout-minutes: 120
     steps:
       - name: checkout repo
         uses: actions/checkout@v6
 
-      - name: install yosys and z3
-        run: sudo apt-get update -q && sudo apt-get install -y -q yosys z3
+      - name: install yosys (with yosys-abc)
+        run: sudo apt-get update -q && sudo apt-get install -y -q yosys
 
       - name: every broken CPU must fail a proof
         run: |
           formal/run.sh mutant 2>&1 | tr '\r' '\n' | grep -E "==|Status|Assert|failed|passed" | tee mutant.log
-          test "$(grep -c '^== ' mutant.log)" -eq 9
-          test "$(grep -c 'Status: FAILED' mutant.log)" -eq 9
+          test "$(grep -c '^== ' mutant.log)" -eq 13
+          test "$(grep -c 'Status: FAILED' mutant.log)" -eq 13
