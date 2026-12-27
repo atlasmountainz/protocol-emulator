@@ -40,7 +40,7 @@ on exact clock cycles while another thread, at the same time, is receiving, or c
 
 Per thread: `PC` (8 bit), a **page** (4 bit, below), `A` (8-bit accumulator), `X` (8-bit index / counter), `C` (carry
 or borrow flag), a stall counter for `WAIT`, a **4-entry circular return stack** (each entry is a page and a `PC`),
-**16 bytes of private data memory** and `DP`, a 13-bit **pointer into the shared data memory** (below).
+**16 bytes of private data memory** and `DP`, a 14-bit **pointer into the shared data memory** (below).
 Abandoning a call with a `JMP` instead of `RET` is safe. The data memory is cleared by reset (and so by every
 program load) and is not touched by `SPAWN` or `HALT`; no other thread can read or write it.
 
@@ -56,7 +56,7 @@ Shared by all threads:
   a slave holding a line low (I2C clock stretching) is visible to the firmware.
 - **Input pins**: `0-7` = `ui[7:0]`, `8-15` = `uio[7:0]`, through a 2-flop synchroniser.
 - **The channel**: a one-byte mailbox with blocking `SEND` / `RECV`.
-- **The shared data memory**: 8192 bytes (a second SRAM macro), read and written with `XLD` / `XST` through each
+- **The shared data memory**: 16384 bytes (two SRAM macros), read and written with `XLD` / `XST` through each
   thread's `DP`. See "Shared data memory" below.
 
 At reset only thread 0 runs, at address 0. The other three are stopped until a thread starts them with `SPAWN`.
@@ -215,16 +215,16 @@ Version 1 had only `SHR` here (and ignored `ffff`).
 | 5 | `JMPF p` / `CALLF p` | jump / call to address `A` in page `p` (bits 3:0 = `p`, bit 4 = call), see "Pages" |
 | 6 | `XLD`, `XLDI`, `XLDX`, `XLDXI` | `A` = shared memory byte, see "Shared data memory" |
 | 7 | `XST`, `XSTI`, `XSTX`, `XSTXI` | shared memory byte = `A` |
-| 8 | `XPTR` | `DP = {X[4:0], A}` |
+| 8 | `XPTR` | `DP = {X[5:0], A}` |
 | 9 | `XADV imm8` | `DP = DP + imm8` |
-| 10 | `XPL`, `XPH` | `A = DP[7:0]` / `A = DP[12:8]` |
+| 10 | `XPL`, `XPH` | `A = DP[7:0]` / `A = DP[13:8]` |
 | 11..15 | (undefined) | `NOP` |
 
 ### Shared data memory
 
-8192 bytes that every thread can read and write: buffers, tables, the contents of a memory the chip pretends to be
-(`firmware/examples/spi_eeprom.asm`, an 8 KB SPI EEPROM), or data passed between threads. Each thread has its own
-13-bit pointer `DP` (0 after reset and after `SPAWN`); addresses wrap from 8191 to 0. The host can load the memory
+16384 bytes that every thread can read and write: buffers, tables, the contents of a memory the chip pretends to be
+(`firmware/examples/spi_eeprom.asm`, a 16 KB SPI EEPROM), or data passed between threads. Each thread has its own
+14-bit pointer `DP` (0 after reset and after `SPAWN`); addresses wrap from 16383 to 0. The host can load the memory
 with the program (`docs/loading.md`); otherwise its contents after power-up are undefined (it is an SRAM, and reset
 does not clear it).
 
@@ -235,9 +235,9 @@ does not clear it).
 | `XLDX` | `1011 0110 ---- --10` | `A = XMEM[DP + X]` |
 | `XLDXI` | `1011 0110 ---- --11` | `A = XMEM[DP + X]`, then `DP = DP + 1` |
 | `XST`, `XSTI`, `XSTX`, `XSTXI` | `1011 0111 ---- --xi` | `XMEM[DP (+ X)] = A`, the same address forms |
-| `XPTR` | `1011 1000 ---- ----` | `DP = {X[4:0], A}` (`LDX hi`, `LDA lo`, `XPTR`) |
-| `XADV imm8` | `1011 1001 iiii iiii` | `DP = DP + imm8` (skip ahead; wraps at 8192) |
-| `XPL` / `XPH` | `1011 1010 ---- ---h` | `A = DP[7:0]` (`h = 0`) / `A = DP[12:8]` (`h = 1`) |
+| `XPTR` | `1011 1000 ---- ----` | `DP = {X[5:0], A}` (`LDX hi`, `LDA lo`, `XPTR`) |
+| `XADV imm8` | `1011 1001 iiii iiii` | `DP = DP + imm8` (skip ahead; wraps at 16384) |
+| `XPL` / `XPH` | `1011 1010 ---- ---h` | `A = DP[7:0]` (`h = 0`) / `A = DP[13:8]` (`h = 1`) |
 
 Like every other instruction these take one turn, and no flag changes. `XLDX` with a fixed `DP` and a changing `X` is
 a table lookup; `XLDI` / `XSTI` stream through a buffer. Only one instruction runs per clock, so two threads never

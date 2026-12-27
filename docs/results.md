@@ -3,48 +3,53 @@
 From the LibreLane build in CI (`gds` workflow) of the full four-thread design with instruction set version 2: CPU
 with ALU, 16 bytes of private data memory per thread, a loadable thread schedule and the push-pull mode of the `uio`
 pads (`PPA`), 256-word ROM with the built-in firmware, a **4096-word loadable program memory (16 pages of 256 words)
-in an IHP SRAM macro**, an **8 KB data memory shared by all threads in a second SRAM macro**, and the loader. IHP
+in an IHP SRAM macro**, a **16 KB data memory shared by all threads in two more SRAM macros**, and the loader. IHP
 130 nm CMOS5L, 8x4 tiles (the size confirmed for the March 2027 shuttle), 20 ns clock (50 MHz).
 
 | | |
 |---|---|
-| Memories | two `RM_IHPSG13_1P_4096x16_c3_bm_bist` SRAM macros from the IHP PDK (4096 x 16 bits, 416.64 x 618.3 µm = 257,609 µm² each): the program memory and the shared data memory, 515,217 µm² together |
-| Standard cells (excluding fill and antenna diodes) | 11,133 |
-| of which flip-flops | 1,080 (512 the private data memories, the rest the four threads' state and pointers, the loader and the pads) |
-| Standard-cell area (excluding fill) | 161,235 µm² (161,099 µm² without the antenna diodes) |
-| Core area (8x4 tiles) | about 1,208,000 µm²: the macros and the cells together use about 676,000 µm², 56 % |
-| Setup timing at 20 ns | no violations in any corner; the slowest corner (nom_slow 1.08 V 125 C) would run at 72.5 MHz |
+| Memories | three `RM_IHPSG13_1P_4096x16_c3_bm_bist` SRAM macros from the IHP PDK (4096 x 16 bits, 416.64 x 618.3 µm = 257,609 µm² each): the program memory and the two halves of the shared data memory, 772,826 µm² together |
+| Standard cells (excluding fill and antenna diodes) | 11,279 |
+| of which flip-flops | 1,086 (512 the private data memories, the rest the four threads' state and pointers, the loader and the pads) |
+| Standard-cell area (excluding fill) | 164,328 µm² (164,078 µm² without the antenna diodes) |
+| Core area (8x4 tiles) | about 1,208,000 µm²: the macros and the cells together use about 937,000 µm², 78 % |
+| Setup timing at 20 ns | no violations in any corner; the slowest corner (nom_slow 1.08 V 125 C) would run at 70.7 MHz |
 | Hold timing | no violations in any corner |
 | Routing | no DRC violations left after detailed routing |
-| Power grid | every shape of VPWR and VGND connected (OpenROAD PSM); worst IR drop 13.5 mV on VPWR, 11.8 mV on VGND |
+| Power grid | every shape of VPWR and VGND connected (OpenROAD PSM); worst IR drop 8.6 mV on VPWR, 2.6 mV on VGND |
 | Antenna, LVS | pass |
-| DRC | the precheck's full KLayout DRC of the final GDS (with both SRAMs' own layout in it) passes; see below for Magic |
+| DRC | the precheck's full KLayout DRC of the final GDS (with the three SRAMs' own layout in it) passes; see below for Magic |
 | Precheck | pass |
-| Gate-level simulation of the synthesized netlist | the default cocotb suite (66 tests: the ROM firmware, the instruction set, 16 pages, the fast SPI master, the USB receiver and host, SWD, CAN, three protocols at once, the 8 KB SPI EEPROM with all of the data memory loaded) passes with the PDK's simulation model of the SRAM (CI `gl_test`) |
+| Gate-level simulation of the synthesized netlist | the default cocotb suite (66 tests: the ROM firmware, the instruction set, 16 pages, the fast SPI master, the USB receiver and host, SWD, CAN, three protocols at once, the 16 KB SPI EEPROM with all of the data memory loaded) passes with the PDK's simulation model of the SRAM (CI `gl_test`) |
+| Formal proofs | the pipeline invariants and thread isolation for all four threads pass on this design (CI `formal`, docs/verification.md section 4) |
 
-The post-route timing report also lists 41 max-slew and 5 max-capacitance warnings at the slow corner (4 max-slew at
-the fast one); they do not stop the flow, and setup and hold are met with them.
+The post-route timing report also lists 30 max-slew warnings at the slow corner (1 at the fast one), and a few
+max-capacitance warnings; they do not stop the flow, and setup and hold are met with them.
 
-## A second SRAM macro: 8 KB of shared data memory
+## Two more SRAM macros: 16 KB of shared data memory
 
 With the program memory in one SRAM macro, about a third of the core was in use (34 %: one macro and about 150,000
-µm² of cells), and the threads had only 16 bytes of memory each. The second macro gives them 8192 bytes they all
-share, read and written with `XLD` / `XST` through a 13-bit pointer per thread (`docs/isa.md`, "Shared data
+µm² of cells), and the threads had only 16 bytes of memory each. Two more macros give them 16384 bytes they all
+share, read and written with `XLD` / `XST` through a 14-bit pointer per thread (`docs/isa.md`, "Shared data
 memory"), and loadable by the host after the program (`docs/loading.md`). That is what a protocol emulator
-was missing: the contents of a memory it pretends to be (`firmware/examples/spi_eeprom.asm` is an 8 KB SPI EEPROM),
-packet buffers, and tables. The core is now 56 % used.
+was missing: the contents of a memory it pretends to be (`firmware/examples/spi_eeprom.asm` is a 16 KB SPI EEPROM),
+packet buffers, and tables. The core is now 78 % used: 64 % by the three macros, the rest by the logic, which keeps
+the left of the core, under the tile's pins.
 
-The access costs no stall and no new pipeline stage, for the same reason as the program memory: the macro registers
-its address on the clock edge, and the access is started at the edge between the instruction's fetch and its
+The access costs no stall and no new pipeline stage, for the same reason as the program memory: the macros register
+the address on the clock edge, and the access is started at the edge between the instruction's fetch and its
 execute, when the instruction word and the thread's pointer, `X` and `A` are all already final. The loaded byte comes
-out during the execute clock. The logic for it is small (about 420 cells: the four pointers, the address adder and
-the decode); setup timing at the slow corner went from 75.6 to 72.5 MHz.
+out during the execute clock. Bit 13 of the address picks the macro (only that one is enabled), and a flip-flop
+remembers which one the last read went to, to pick its output. The logic for all of it is small (about 560 cells:
+the four pointers, the address adder, the decode and the output choice); setup timing at the slow corner went from
+75.6 MHz (program memory only) to 70.7 MHz.
 
-The physical build passed the first time: the macro sits next to the program memory (11.5 µm apart, both at the right
-of the core, away from the pins), their tops line up so the same two power straps serve both, and the power script
-(`src/pdn_cfg.tcl`) now handles a list of macros (72 power bars extended on each, 3,740 via cuts). Magic's DEF-view
-DRC reports 35 of the same wide-metal flags as before (`M2.f`, `M3.f`, the macros' abstract drawn as solid Metal2 and
-Metal3 plates, now two of them); the precheck's full KLayout DRC of the real layout passes.
+The memory was added in two steps, 8 KB in one macro and then the second half, and both physical builds passed the
+first time: the macros sit side by side 11.5 µm apart at the right of the core (the program memory nearest the
+logic), their tops line up so the same two power straps serve all three, and the power script (`src/pdn_cfg.tcl`)
+handles a list of macros (72 power bars extended on each, 5,540 via cuts). Magic's DEF-view DRC reports 53 of the
+same wide-metal flags as with one macro (`M2.f`, `M3.f`, the macros' abstract drawn as solid Metal2 and Metal3 plates,
+now three of them); the precheck's full KLayout DRC of the real layout passes.
 
 ## From flip-flops to an SRAM macro
 
@@ -53,7 +58,7 @@ flip-flop build"). That memory was most of the chip: about 4,100 flip-flops plus
 each of the 16 bits, and the core was about half full. Bigger flip-flop memories did not route (next section). The
 SRAM macro stores 65,536 bits in 257,609 µm², about 4 µm² per bit; the flip-flop memory took roughly 110 µm² per bit
 once its multiplexers and wires are counted. So the chip got 16 times the program memory in less area, which left room for the
-second macro (above).
+data memory (above).
 
 The CPU did not need a new pipeline for it. The macro registers its address on the clock edge and gives the word
 during the next cycle; the CPU already fetched that way (a registered fetch address `fa`, the word latched into the

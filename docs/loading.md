@@ -6,7 +6,7 @@ The chip runs one of two programs:
 - **a program the host loads into the 4096-word program memory** (16 pages of 256 words), which replaces the ROM
   completely.
 
-With either one the host can also load the **8 KB shared data memory** (`docs/isa.md`, "Shared data memory").
+With either one the host can also load the **16 KB shared data memory** (`docs/isa.md`, "Shared data memory").
 
 ## Pins
 
@@ -26,7 +26,7 @@ With either one the host can also load the **8 KB shared data memory** (`docs/is
    that uses more pages (more than 256 words, see "Pages" in `docs/isa.md`) then sends them in order, 512 bytes
    each: **bytes 513 to 1024** are page 1 (words 256 to 511), bytes 1025 to 1536 page 2, and so on up to page 15
    (bytes 7681 to 8192). The bytes after page 15 go into the **shared data memory**, one byte each from address 0
-   (bytes 8193 to 16384, see "Data memory" below). Bytes after those are ignored.
+   (bytes 8193 to 24576, see "Data memory" below). Bytes after those are ignored.
 4. Lower LOAD (set the mode/start pins to the values the program expects at the same time). The CPU
    starts at address 0 about three clocks later.
 
@@ -81,7 +81,7 @@ longer does not write twice.
 
 ## Data memory
 
-The 8192 bytes of the shared data memory (a second SRAM macro, `src/xmem.v`) follow page 15: byte 8193 of the load
+The 16384 bytes of the shared data memory (two SRAM macros, `src/xmem.v`) follow page 15: byte 8193 of the load
 is data byte 0, and so on. To load data, a host therefore sends all 16 pages (padded with `HALT`) and the schedule
 byte first; `tools/load_image.py --data FILE` builds such an image. Data that is not loaded is undefined after
 power-up (the memory has no reset), so a program should only read what it, or the host, wrote. A reset with LOAD held

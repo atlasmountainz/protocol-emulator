@@ -37,7 +37,7 @@ the timing windows:
 | `test_big.py` | 2 | three protocols at the same time from a two-page image (`big.asm`, 380 words, `docs/examples-multi.md`): an SPI target in page 0 (every command and 40 random frames, every MISO bit against the reference model of `test_spi_target.py`, modes 0 and 3), the I2C target with 16 registers and the UART status line in page 1, all through the pins at once |
 | `test_multi.py` | 2 | three protocols at the same time from one image (`docs/examples-multi.md`): random I2C register traffic at 400 kHz and all 16 registers at 100 kHz on thread 2, while threads 0 and 1 drive a WS2812 strip and thread 3 sends UART lines; the LED waveform must be exactly the stand-alone program's, to the clock, and every UART frame on the 432-clock grid |
 | `test_swd_can_rtl.py` | 4 | the SWD host and the CAN receiver (`docs/examples-swd-can.md`) on pins only: the SWD power-up sequence against a debug-port model with WAIT answers and a wrong parity bit, nobody there, FAULT; CAN frames at 1 % off with jitter received and acknowledged in the ACK slot, a wrong CRC and an error flag not acknowledged, listen-only. The same and many more scenarios run on the instruction-set model in `test_swd_model.py` (34 tests, 8 firmware mutants) and `test_can_model.py` (42 tests, 10 firmware mutants), pure Python |
-| `test_spi_eeprom.py` | 2 | the 8 KB SPI EEPROM (`docs/examples-spi-eeprom.md`) with all 8192 bytes of the shared data memory loaded over the pins after the 16 program pages: READ at address 0, across the end of the memory and at random places, RDSR, WRITE before and after WREN (also across the end), the latch cleared by the end of a WRITE, WRDI, an unknown command, a WRITE cut off mid-byte, at 1 MHz; 30 random frames at 500 kHz; every byte against a reference model |
+| `test_spi_eeprom.py` | 2 | the 16 KB SPI EEPROM (`docs/examples-spi-eeprom.md`) with all 16384 bytes of the shared data memory loaded over the pins after the 16 program pages: READ at address 0, across the end of the memory, across its two macros and at random places, RDSR, WRITE before and after WREN (also across the end and the two macros), the latch cleared by the end of a WRITE, WRDI, an unknown command, a WRITE cut off mid-byte, at 1 MHz; 30 random frames at 500 kHz; every byte against a reference model |
 | `test_isa_v2_rtl.py` | 21 | the ISA v2 instructions on the real chip: ALU with carry and borrow corner values, every branch condition taken and not taken, data memory (direct, X-indexed, wraparound, per thread), `JMPA` / `CALLA` / `RETL` lookup tables, wide pin access, the push-pull mode of the `uio` pads (`PPA`: driven high and low, the loader's pads never), undefined sub-opcodes as `NOP`, every kind of thread schedule (default, `0,1,0,2`, `0,1,0,1`, ... , an illegal one, none sent); a two-page program (`CALLF` there and `RET` back, `JMPF` both ways, `CALLA` / `RETL` / `JMPA` in page 1, `SPAWN` from page 1, the `PC` wrapping within page 1) clock for clock against the model with four schedules, and the loader taking page 1 after the schedule byte |
 
 ## 2. Random programs against an independent model
@@ -51,15 +51,16 @@ instruction or branch outcome was never exercised across the seeds.
 The model and the generator cover instruction set version 2 (about one program in five is version 1 only) and, in
 the loaded-program runs, a random thread schedule: mostly legal ones including the fast ones, and about one in
 eight deliberately illegal, where the chip must fall back to the default. The comparison includes all 64 bytes
-of private data memory and every thread's pointer into the shared data memory on every edge; the shared 8 KB itself
-(the SRAM macro's simulation model, set to zero through the simulator first, as the model starts) is compared byte for
-byte at the end of every run, and every load from it is checked on the next edge through `A`. 147 coverage counters
+of private data memory and every thread's pointer into the shared data memory on every edge; the shared 16 KB itself
+(the two SRAM macros' simulation models, set to zero through the simulator first, as the model starts) is compared
+byte for byte at the end of every run, and every load from it is checked on the next edge through `A`. 149 coverage
+counters
 (every instruction, both outcomes of every branch, carry and borrow set and clear, memory wraparound, both byte lanes
-of the shared memory, its pointer and address wrapping at 8 KB, ...) must all be hit across the seeds, otherwise the
+of the shared memory, both of its macros, its pointer and address wrapping at 16 KB, ...) must all be hit across the seeds, otherwise the
 run fails.
 
-Latest runs on the final design (with the shared data memory): 100 of 100 seeds match with the program in the ROM,
-and 80 of 80 match with each program loaded into the program memory over the pins with its own schedule. In the loaded runs every random
+Latest runs on the final design (with the 16 KB shared data memory): 50 of 50 seeds match with the program in the
+ROM, and 50 of 50 match with each program loaded into the program memory over the pins with its own schedule. In the loaded runs every random
 program has random code in other pages too: 2 or 3 pages, and every eighth seed all 16 (up to 4096 words, so every
 bit of the page number is used), with a fixed header that sends thread 0 to page 1 and to the last page and back, so
 `JMPF` / `CALLF` in both directions, returns across pages and `SPAWN` from page 1 are all required counters; in the
@@ -85,10 +86,15 @@ test (`random_run.py --ram`, 8 seeds each): a thread started by `SPAWN` lands in
 (3 of 8 seeds fail), `RET` forgets the page it pushed (8 of 8 fail), and the forwarding path for a thread owning two
 slots forwards the new `PC` with the old page (3 of 8 fail).
 
-## 4. Formal proofs (`formal/`, Yosys + z3)
+## 4. Formal proofs (`formal/`, Yosys + ABC)
 
-Run with `formal/run.sh`, or in CI with `.github/workflows/formal.yaml` (one job per proof, and one that runs the
-broken CPUs below; started by hand, because the proofs need more memory and time than a hosted runner always gives). The harnesses wrap the real `src/cpu.v`; the
+Run with `formal/run.sh`, and in CI by `.github/workflows/formal.yaml` (one job per proof, and one that runs the
+broken CPUs below, on every push that changes the CPU or the proofs). Yosys turns each harness into an AIGER model and
+its bundled ABC checks the base case by bounded model checking (`bmc3`) and the induction step by k-induction
+(`ind`). Until December 2026 the proofs ran on yosys-smtbmc with z3, which stopped fitting in memory as the CPU grew
+(z3 ran out of 7 GB on the pipeline proof's base case, and GitHub's runners gave up on the isolation proofs); with
+ABC each proof takes a few minutes and a few hundred MB (`ENGINE=smtbmc` still selects the old path). The harnesses
+wrap the real `src/cpu.v`; the
 only change is a set of observation ports compiled in under `ifdef FORMAL`, so the chip's RTL is unchanged.
 
 - **Pipeline invariants** (`formal/pipeline.v`), proved inductively for every state reachable from reset, with
@@ -98,11 +104,8 @@ only change is a set of observation ports compiled in under `ifdef FORMAL`, so t
   previous clock; the fetch address is always that thread's page and program counter; the instruction register holds the
   word at that page and program counter (512 arbitrary words, read at {page bit 0, `PC`}: every program whose even
   pages are equal and whose odd pages are equal); the slot counter advances by
-  exactly one every clock. Result: base case and induction both pass on the two-page version of the CPU. **Not yet
-  re-proved on the 16-page CPU** (4-bit page numbers in the fetch address, the thread state and the return stack):
-  on a GitHub-hosted runner the job was stopped for lack of resources, and a run here (7 GB of memory) ran z3 out of
-  memory in the base case. The 16-page CPU is covered by the random differential test
-  (section 2, every eighth seed uses all 16 pages) and the gate-level run of the suite.
+  exactly one every clock. Result on the final design (16 pages, the shared data memory): base case and induction
+  both pass.
 - **Thread isolation** (`formal/isolation.v`), for each of the four threads: two copies of the CPU receive the
   same pins and have the same program memory, and thread T starts in the same state in both, but the other
   three threads start in arbitrary, different states. The proof is that thread T then stays identical in both
@@ -111,20 +114,14 @@ only change is a set of observation ports compiled in under `ifdef FORMAL`, so t
   (thread T does not execute `XLD`: the other threads write that memory, and its output is an arbitrary, different
   value in each copy) and SPAWN (no other thread spawns T); everything else the other threads can do is covered,
   including their own `XLD` / `XST`, which never make thread T wait. Thread T's pointer into the shared memory is
-  part of the compared state. (The harnesses were updated for the shared memory and a fourth broken CPU added below;
-  like the other proofs since `PPA`, they have not been run to completion on this version, for lack of memory.) Thread T's 16 bytes of data memory are
-  part of the compared state, and the schedule is an arbitrary legal table shared by both copies. Result: proved for
-  all four threads (base case and induction step both pass; the relation is preserved by every clock step, so
-  the induction depth is 2) on the CPU before the push-pull mode (`PPA`). **Not yet re-proved since `PPA` was
-  added:** with two copies of the CPU the proof did not finish in the time and memory available here (several hours)
-  or on a GitHub-hosted runner. `PPA` only adds an output register shared by all threads (like the pins it drives,
-  which the proof already treats as shared), and the random differential test (section 2) covers it; the proof can
-  be rerun with `DEPTH=2 formal/run.sh iso0` (to `iso3`) on a machine with more memory.
+  part of the compared state, and so are its 16 bytes of private data memory; the schedule is an arbitrary legal
+  table shared by both copies. Result on the final design: proved for all four threads (base case and induction step
+  both pass; the relation is preserved by every clock step, so the induction depth is 2).
 - **The proofs can fail:** `formal/run.sh mutant` runs them against deliberately broken CPUs: (1) a thread's
   shift result depends on the next thread's program counter, (2) a memory load reads the next thread's data memory
   (both against the isolation proof, all four threads), (3) the program-counter forwarding path is removed (against
-  the pipeline invariants). All nine runs report a counterexample. (4), added with the shared memory, makes a thread
-  use the next thread's shared-memory pointer; it has not been run yet. Before this check existed the isolation proof
+  the pipeline invariants), (4) a thread uses the next thread's shared-memory pointer (against the isolation proof,
+  all four threads). All 13 runs report a counterexample. Before this check existed the isolation proof
   was found to be vacuous (the program memory had been folded into a constant ROM), which is why the check is
   kept.
 
